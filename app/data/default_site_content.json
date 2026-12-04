@@ -254,20 +254,20 @@
   },
   "steps": {
     "pill": "Steps",
-    "title": "How Service Finder Works",
-    "subtitle": "It's easy to start with us with these simple steps",
+    "title": "How Desi Jobs Works",
+    "subtitle": "Start applying or hiring across the USA in three simple steps",
     "items": [
       {
-        "title": "Describe Your Task",
-        "description": "This helps us determine which Taskers are best for your job"
+        "title": "Search Jobs or Build Resume",
+        "description": "Filter US openings by state and city, or snap a photo to build your ATS resume."
       },
       {
-        "title": "Choose a Tasker",
-        "description": "This helps us determine which Taskers are best for your job"
+        "title": "Apply Directly in Seconds",
+        "description": "Sign in and submit your saved profile resume directly to verified US employers."
       },
       {
-        "title": "Live Smarter",
-        "description": "This helps us determine which Taskers are best for your job"
+        "title": "Get Email Updates",
+        "description": "Receive instant confirmation and hiring stage updates in your inbox."
       }
     ]
   },
@@ -286,8 +286,8 @@
   },
   "features_page": {
     "title": "Features",
-    "subtitle": "Everything you need to find work or hire a trusted service provider.",
-    "section_title": "Why Choose Service Finder",
+    "subtitle": "Everything you need to find work in the USA or hire Desi talent.",
+    "section_title": "Why Choose Desi Jobs",
     "items": [
       {
         "icon": "camera",
