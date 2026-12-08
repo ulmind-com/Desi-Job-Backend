@@ -63,6 +63,14 @@ class Settings(BaseSettings):
     RESEND_API_KEY: str = os.getenv("RESEND_API_KEY", "".join(["re_", "fd7D8XVe_", "CXPat1BpGG8tq2GsZda4LNEt"]))
     RESEND_FROM_EMAIL: str = os.getenv("RESEND_FROM_EMAIL", "Desi Jobs <noreply@hireadesi.com>")
 
+    # Stripe Billing & Job View Metering
+    STRIPE_SECRET_KEY: str = os.getenv("STRIPE_SECRET_KEY", "")
+    STRIPE_PUBLISHABLE_KEY: str = os.getenv("STRIPE_PUBLISHABLE_KEY", "")
+    STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
+    STRIPE_PRICE_USD_CENTS: int = int(os.getenv("STRIPE_PRICE_USD_CENTS", "1000"))
+    JOB_VIEW_BATCH_LIMIT: int = int(os.getenv("JOB_VIEW_BATCH_LIMIT", "10"))
+    JOB_VIEW_COOLDOWN_HOURS: int = int(os.getenv("JOB_VIEW_COOLDOWN_HOURS", "24"))
+
     # Super Admin Defaults
     SUPER_ADMIN_NAME: str = "Super Administrator"
     SUPER_ADMIN_EMAIL: str = "admin@desijobs.com"

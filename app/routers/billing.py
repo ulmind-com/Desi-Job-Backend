@@ -1,0 +1,230 @@
+import hashlib
+import hmac
+import json
+import logging
+import re
+from typing import Optional
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from app.core.config import settings
+from app.core.security import require_auth
+from app.services.quota_service import (
+    get_quota_status,
+    grant_paid_batch,
+    record_pending_stripe_session,
+)
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter(prefix="/billing", tags=["Billing & Job Access Quota"])
+
+STRIPE_API_BASE = "https://api.stripe.com/v1"
+ALLOWED_ORIGINS = {
+    "https://hireadesi.com",
+    "https://www.hireadesi.com",
+    "https://desi-job-frontend.pages.dev",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+}
+
+
+class CreateCheckoutRequest(BaseModel):
+    return_path: str = "/jobs"
+    pending_job_id: Optional[str] = None
+
+
+class VerifySessionRequest(BaseModel):
+    session_id: str
+
+
+def _safe_frontend_origin(request: Request) -> str:
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if origin in ALLOWED_ORIGINS or re.match(r"^https://[a-z0-9-]+\.desi-job-frontend\.pages\.dev$", origin):
+        return origin
+    env_url = (settings.FRONTEND_URL or "").rstrip("/")
+    if env_url and env_url != "http://localhost:3000":
+        return env_url
+    if origin:
+        parsed = urlparse(origin)
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            return f"{parsed.scheme}://{parsed.netloc}"
+    return "https://hireadesi.com"
+
+
+def _sanitize_return_path(path: str) -> str:
+    clean = (path or "/jobs").strip()
+    if not clean.startswith("/") or clean.startswith("//"):
+        return "/jobs"
+    # Strip any prior checkout query parameters cleanly
+    clean = clean.split("?")[0]
+    return clean or "/jobs"
+
+
+def _require_stripe_secret() -> str:
+    key = (settings.STRIPE_SECRET_KEY or "").strip()
+    if not key.startswith("sk_"):
+        raise HTTPException(
+            status_code=503,
+            detail="Stripe Secret Key (sk_live_... or sk_test_...) is not configured yet on the server.",
+        )
+    return key
+
+
+@router.get("/quota")
+async def read_quota(user: dict = Depends(require_auth)):
+    user_id = user.get("sub") or ""
+    return get_quota_status(user_id)
+
+
+@router.post("/create-checkout-session")
+async def create_checkout_session(
+    req: CreateCheckoutRequest,
+    request: Request,
+    user: dict = Depends(require_auth),
+):
+    secret_key = _require_stripe_secret()
+    user_id = user.get("sub") or ""
+    user_email = user.get("email") or ""
+
+    base_url = _safe_frontend_origin(request)
+    safe_path = _sanitize_return_path(req.return_path)
+    success_url = f"{base_url}{safe_path}?stripe_checkout=success&session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{base_url}{safe_path}?stripe_checkout=cancelled"
+
+    batch_size = settings.JOB_VIEW_BATCH_LIMIT
+    price_cents = settings.STRIPE_PRICE_USD_CENTS
+
+    form_data = {
+        "mode": "payment",
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": str(price_cents),
+        "line_items[0][price_data][product_data][name]": f"Desi Jobs — Unlock Next {batch_size} Job Details",
+        "line_items[0][price_data][product_data][description]": (
+            f"Instant access to view full job details and apply to {batch_size} more jobs on HireADesi. "
+            "Previously viewed jobs stay unlocked forever."
+        ),
+        "line_items[0][quantity]": "1",
+        "metadata[user_id]": user_id,
+        "metadata[unlock_batch]": str(batch_size),
+        "metadata[pending_job_id]": req.pending_job_id or "",
+    }
+    if user_email:
+        form_data["customer_email"] = user_email
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{STRIPE_API_BASE}/checkout/sessions",
+            headers={"Authorization": f"Bearer {secret_key}"},
+            data=form_data,
+        )
+
+    if resp.status_code >= 400:
+        err_body = resp.text
+        logger.error(f"Stripe checkout session creation failed ({resp.status_code}): {err_body}")
+        try:
+            err_msg = resp.json().get("error", {}).get("message") or "Stripe error"
+        except Exception:
+            err_msg = "Could not create Stripe Checkout session"
+        raise HTTPException(status_code=502, detail=err_msg)
+
+    session = resp.json()
+    session_id = session.get("id")
+    checkout_url = session.get("url")
+    if not session_id or not checkout_url:
+        raise HTTPException(status_code=502, detail="Stripe returned an incomplete checkout session")
+
+    record_pending_stripe_session(user_id, session_id, req.pending_job_id)
+    return {"checkout_url": checkout_url, "session_id": session_id}
+
+
+@router.post("/verify-session")
+async def verify_checkout_session(
+    req: VerifySessionRequest,
+    user: dict = Depends(require_auth),
+):
+    secret_key = _require_stripe_secret()
+    user_id = user.get("sub") or ""
+    session_id = (req.session_id or "").strip()
+    if not session_id.startswith("cs_"):
+        raise HTTPException(status_code=400, detail="Invalid Stripe Checkout session ID")
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            f"{STRIPE_API_BASE}/checkout/sessions/{session_id}",
+            headers={"Authorization": f"Bearer {secret_key}"},
+        )
+
+    if resp.status_code >= 400:
+        logger.warning(f"Stripe session retrieve failed ({resp.status_code}): {resp.text}")
+        raise HTTPException(status_code=400, detail="Unable to verify Stripe payment session")
+
+    session = resp.json()
+    metadata = session.get("metadata") or {}
+    if metadata.get("user_id") != user_id:
+        raise HTTPException(status_code=403, detail="This payment session does not belong to your account")
+
+    if session.get("payment_status") != "paid" or session.get("status") != "complete":
+        raise HTTPException(status_code=402, detail="Payment has not been completed yet")
+
+    amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)
+    if amount_total < settings.STRIPE_PRICE_USD_CENTS:
+        raise HTTPException(status_code=400, detail="Payment amount does not match required unlock fee")
+
+    newly_credited, quota = grant_paid_batch(user_id, session_id, amount_total)
+    return {
+        "credited": True,
+        "newly_credited": newly_credited,
+        "quota": quota,
+    }
+
+
+def _verify_stripe_signature(payload: bytes, sig_header: str, secret: str) -> bool:
+    if not sig_header or not secret:
+        return False
+    parts = {}
+    for item in sig_header.split(","):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            parts.setdefault(k.strip(), []).append(v.strip())
+    timestamps = parts.get("t") or []
+    sigs = parts.get("v1") or []
+    if not timestamps or not sigs:
+        return False
+    signed_payload = f"{timestamps[0]}.".encode("utf-8") + payload
+    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(expected, s) for s in sigs)
+
+
+@router.post("/webhook")
+async def stripe_webhook(request: Request):
+    webhook_secret = (settings.STRIPE_WEBHOOK_SECRET or "").strip()
+    if not webhook_secret:
+        raise HTTPException(status_code=503, detail="Stripe webhook secret is not configured")
+
+    raw_body = await request.body()
+    sig_header = request.headers.get("stripe-signature", "")
+    if not _verify_stripe_signature(raw_body, sig_header, webhook_secret):
+        raise HTTPException(status_code=400, detail="Invalid Stripe webhook signature")
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+
+    if event.get("type") == "checkout.session.completed":
+        session = (event.get("data") or {}).get("object") or {}
+        if session.get("payment_status") == "paid":
+            session_id = session.get("id") or ""
+            metadata = session.get("metadata") or {}
+            user_id = metadata.get("user_id") or ""
+            amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)
+            if session_id and user_id:
+                grant_paid_batch(user_id, session_id, amount_total)
+
+    return {"received": True}

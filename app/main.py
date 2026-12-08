@@ -10,7 +10,7 @@ from app.core.database import db_manager
 from app.core.firebase import init_firebase
 from app.routers import (
     auth, users, jobs, applications, resumes,
-    categories, admin, notifications, health, content, locations, analytics
+    categories, admin, notifications, health, content, locations, analytics, billing
 )
 
 logging.basicConfig(
@@ -77,6 +77,7 @@ app.include_router(notifications.router, prefix=api_prefix)
 app.include_router(content.router, prefix=api_prefix)
 app.include_router(locations.router, prefix=api_prefix)
 app.include_router(analytics.router, prefix=api_prefix)
+app.include_router(billing.router, prefix=api_prefix)
 
 @app.get("/")
 async def root():

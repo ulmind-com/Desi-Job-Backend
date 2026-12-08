@@ -8,13 +8,15 @@ from app.schemas.application import (
 from app.core.security import require_auth
 from app.services.seed_service import store
 from app.services.email_service import send_application_emails, send_status_update_email
+from app.services.quota_service import access_job_for_user
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
 
 @router.post("", response_model=ApplicationOut)
 async def submit_application(req: ApplicationCreate, user: dict = Depends(require_auth)):
     user_id = user.get("sub")
-    
+    user_role = user.get("role") or "job_seeker"
+
     # Check if job exists and is active
     job = store.jobs.get(req.job_id)
     if not job or job.get("status") != "active":
@@ -24,6 +26,23 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
     for app in store.applications.values():
         if app.get("job_id") == req.job_id and app.get("user_id") == user_id:
             raise HTTPException(status_code=400, detail="You have already applied for this position")
+
+    # Enforce 10-job view/unlock quota so Apply Now cannot bypass the gate on unseen jobs
+    allowed, _, quota = access_job_for_user(
+        user_id=user_id,
+        job_id=req.job_id,
+        user_role=user_role,
+        job=job,
+    )
+    if not allowed:
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "QUOTA_EXCEEDED",
+                "message": "You have used all 10 job views for this period. Wait 24 hours or unlock 10 more jobs for $10.",
+                "quota": quota,
+            },
+        )
 
     # Locate resume snapshot
     resume_snapshot = None
