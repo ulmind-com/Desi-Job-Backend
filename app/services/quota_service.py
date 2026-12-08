@@ -24,6 +24,7 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
         q = {
             "unlocked_job_ids": [],
             "credits_remaining": settings.JOB_VIEW_BATCH_LIMIT,
+            "max_unlocked_page": 1,
             "cooldown_until": None,
             "total_paid_unlocks": 0,
             "stripe_sessions": {},
@@ -33,6 +34,8 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
         q.setdefault("unlocked_job_ids", [])
         if q.get("credits_remaining") is None:
             q["credits_remaining"] = settings.JOB_VIEW_BATCH_LIMIT
+        if q.get("max_unlocked_page") is None:
+            q["max_unlocked_page"] = 1
         q.setdefault("cooldown_until", None)
         q.setdefault("total_paid_unlocks", 0)
         if not isinstance(q.get("stripe_sessions"), dict):
@@ -41,17 +44,13 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _refresh_cooldown_if_expired(q: Dict[str, Any], now: Optional[datetime] = None) -> bool:
-    """Reset credits to full batch size once the 24h cooldown expires."""
+    """Reset credits to full batch size and unlock +1 search page once the 24h cooldown expires."""
     now = now or datetime.now(timezone.utc)
-    if int(q.get("credits_remaining", 0)) > 0:
-        if q.get("cooldown_until") is not None:
-            q["cooldown_until"] = None
-            return True
-        return False
-
     cooldown_dt = _parse_iso(q.get("cooldown_until"))
     if cooldown_dt is not None and now >= cooldown_dt:
-        q["credits_remaining"] = settings.JOB_VIEW_BATCH_LIMIT
+        if int(q.get("credits_remaining", 0)) <= 0:
+            q["credits_remaining"] = settings.JOB_VIEW_BATCH_LIMIT
+        q["max_unlocked_page"] = int(q.get("max_unlocked_page", 1)) + 1
         q["cooldown_until"] = None
         return True
     return False
@@ -69,16 +68,18 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         seconds_remaining = max(0, int((cooldown_dt - now).total_seconds()))
 
     credits_remaining = max(0, int(q.get("credits_remaining", 0)))
-    is_locked = credits_remaining <= 0 and seconds_remaining > 0
+    is_locked = seconds_remaining > 0 and credits_remaining <= 0
 
     return {
         "credits_remaining": credits_remaining,
         "batch_size": settings.JOB_VIEW_BATCH_LIMIT,
+        "max_unlocked_page": max(1, int(q.get("max_unlocked_page", 1))),
         "unlocked_count": len(q["unlocked_job_ids"]),
         "unlocked_job_ids": list(q["unlocked_job_ids"]),
         "cooldown_until": q.get("cooldown_until"),
         "seconds_remaining": seconds_remaining,
         "is_locked": is_locked,
+        "page_locked": seconds_remaining > 0,
         "unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "total_paid_unlocks": int(q.get("total_paid_unlocks", 0)),
         "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
@@ -91,11 +92,13 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
         return {
             "credits_remaining": settings.JOB_VIEW_BATCH_LIMIT,
             "batch_size": settings.JOB_VIEW_BATCH_LIMIT,
+            "max_unlocked_page": 1,
             "unlocked_count": 0,
             "unlocked_job_ids": [],
             "cooldown_until": None,
             "seconds_remaining": 0,
             "is_locked": False,
+            "page_locked": False,
             "unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
             "total_paid_unlocks": 0,
             "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
@@ -118,8 +121,8 @@ def access_job_for_user(
     if not user:
         return False, False, get_quota_status(user_id)
 
-    # Admins and the employer who posted the job are never gated on their own job
-    if user_role in ("admin", "super_admin") or job.get("employer_id") == user_id:
+    # Super-admins remain exempt; regular employers & job seekers both follow job browsing quota
+    if user_role in ("admin", "super_admin"):
         return True, True, build_quota_payload(user)
 
     now = datetime.now(timezone.utc)
@@ -136,12 +139,10 @@ def access_job_for_user(
         q["unlocked_job_ids"].append(job_id)
         credits -= 1
         q["credits_remaining"] = credits
-        if credits == 0:
+        if credits == 0 and not q.get("cooldown_until"):
             q["cooldown_until"] = (
                 now + timedelta(hours=settings.JOB_VIEW_COOLDOWN_HOURS)
             ).isoformat()
-        else:
-            q["cooldown_until"] = None
 
         job["views_count"] = int(job.get("views_count", 0)) + 1
         store.save_state()
@@ -150,6 +151,40 @@ def access_job_for_user(
     if changed:
         store.save_state()
     return False, False, build_quota_payload(user)
+
+
+def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker") -> Tuple[bool, Dict[str, Any]]:
+    """
+    Verify if user can browse search results page `page` (10 jobs per page).
+    Page 1 (first 10 jobs) and all previously unlocked pages stay accessible.
+    Requesting Next page beyond `max_unlocked_page` enforces the 24h wait or $10 unlock gate.
+    """
+    user = store.users.get(user_id)
+    if not user:
+        return False, get_quota_status(user_id)
+    if user_role in ("admin", "super_admin") or page <= 1:
+        return True, build_quota_payload(user)
+
+    now = datetime.now(timezone.utc)
+    q = ensure_quota_record(user)
+    changed = _refresh_cooldown_if_expired(q, now)
+    max_page = max(1, int(q.get("max_unlocked_page", 1)))
+
+    if page <= max_page:
+        if changed:
+            store.save_state()
+        return True, build_quota_payload(user)
+
+    # Start 24-hour cooldown timer if not already running
+    if not q.get("cooldown_until"):
+        q["cooldown_until"] = (
+            now + timedelta(hours=settings.JOB_VIEW_COOLDOWN_HOURS)
+        ).isoformat()
+        changed = True
+
+    if changed:
+        store.save_state()
+    return False, build_quota_payload(user)
 
 
 def record_pending_stripe_session(user_id: str, session_id: str, pending_job_id: Optional[str] = None) -> None:
@@ -184,6 +219,7 @@ def grant_paid_batch(
         return False, build_quota_payload(user)
 
     q["credits_remaining"] = max(0, int(q.get("credits_remaining", 0))) + settings.JOB_VIEW_BATCH_LIMIT
+    q["max_unlocked_page"] = max(1, int(q.get("max_unlocked_page", 1))) + 1
     q["cooldown_until"] = None
     q["total_paid_unlocks"] = int(q.get("total_paid_unlocks", 0)) + 1
     q["stripe_sessions"][session_id] = {

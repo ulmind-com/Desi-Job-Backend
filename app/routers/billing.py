@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from app.core.config import settings
 from app.core.security import require_auth
 from app.services.quota_service import (
+    check_or_unlock_page,
     get_quota_status,
     grant_paid_batch,
     record_pending_stripe_session,
@@ -78,6 +79,22 @@ def _require_stripe_secret() -> str:
 async def read_quota(user: dict = Depends(require_auth)):
     user_id = user.get("sub") or ""
     return get_quota_status(user_id)
+
+
+class PageAccessRequest(BaseModel):
+    page: int = 1
+
+
+@router.post("/unlock-page")
+async def request_page_access(req: PageAccessRequest, user: dict = Depends(require_auth)):
+    user_id = user.get("sub") or ""
+    user_role = user.get("role") or "job_seeker"
+    allowed, quota = check_or_unlock_page(user_id, max(1, req.page), user_role)
+    return {
+        "allowed": allowed,
+        "reason": None if allowed else "page_quota_exceeded",
+        "quota": quota,
+    }
 
 
 @router.post("/create-checkout-session")
