@@ -1,23 +1,30 @@
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, status, Depends
+from typing import Optional
+from fastapi import APIRouter, HTTPException, status, Depends, Request
+from pydantic import BaseModel
 from app.schemas.auth import (
     RegisterRequest, LoginRequest, FirebaseVerifyRequest,
     TokenResponse, AdminChangePasswordRequest, AdminLoginRequest
 )
 from app.core.security import (
     get_password_hash, verify_password, create_access_token,
-    get_current_user_payload, require_admin
+    get_current_user_payload, get_optional_user_payload, require_admin
 )
 from app.core.firebase import verify_firebase_id_token
 from app.core.config import settings
 from app.services.seed_service import store
 from app.services.email_service import send_welcome_email
+from app.services.telemetry_service import (
+    create_user_session,
+    extract_client_ip,
+    record_failed_auth,
+)
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 @router.post("/register", response_model=TokenResponse)
-async def register(req: RegisterRequest):
+async def register(req: RegisterRequest, request: Request):
     # Check if user already exists
     for u in store.users.values():
         if u["email"].lower() == req.email.lower():
@@ -49,8 +56,9 @@ async def register(req: RegisterRequest):
     store.users[user_id] = new_user
     store.save_state()
     send_welcome_email(new_user["email"], new_user["name"], new_user["role"])
-    
-    token = create_access_token({"sub": user_id, "email": new_user["email"], "role": new_user["role"], "name": new_user["name"]})
+
+    sid = create_user_session(new_user, request=request)
+    token = create_access_token({"sub": user_id, "email": new_user["email"], "role": new_user["role"], "name": new_user["name"], "sid": sid})
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -65,26 +73,28 @@ async def register(req: RegisterRequest):
     }
 
 @router.post("/login", response_model=TokenResponse)
-async def login(req: LoginRequest):
+async def login(req: LoginRequest, request: Request):
     user = None
     for u in store.users.values():
         if u["email"].lower() == req.email.lower():
             user = u
             break
-            
+
     if not user or not verify_password(req.password, user.get("hashed_password", "")):
+        record_failed_auth(extract_client_ip(request))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password"
         )
-        
+
     if not user.get("is_active", True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account is suspended. Please contact administrator."
         )
 
-    token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"]})
+    sid = create_user_session(user, request=request)
+    token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -99,7 +109,7 @@ async def login(req: LoginRequest):
     }
 
 @router.post("/verify", response_model=TokenResponse)
-async def verify_token(req: FirebaseVerifyRequest):
+async def verify_token(req: FirebaseVerifyRequest, request: Request):
     """
     Verify Firebase token or ID token, auto-provision user if new, and return API access token.
     """
@@ -141,7 +151,8 @@ async def verify_token(req: FirebaseVerifyRequest):
         store.save_state()
         send_welcome_email(user["email"], user["name"], user["role"])
 
-    token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"]})
+    sid = create_user_session(user, request=request)
+    token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -165,7 +176,7 @@ async def get_current_user_profile(payload: dict = Depends(get_current_user_payl
     return safe_user
 
 @router.post("/admin/login", response_model=TokenResponse)
-async def admin_login(req: AdminLoginRequest):
+async def admin_login(req: AdminLoginRequest, request: Request):
     """
     Special Super Admin Authentication.
     """
@@ -174,18 +185,21 @@ async def admin_login(req: AdminLoginRequest):
         if u["email"].lower() == req.email.lower() and u.get("role") in ["admin", "super_admin"]:
             admin_user = u
             break
-            
+
     if not admin_user or not verify_password(req.password, admin_user.get("hashed_password", "")):
+        record_failed_auth(extract_client_ip(request))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Super Admin credentials"
         )
-        
+
+    sid = create_user_session(admin_user, request=request)
     token = create_access_token({
         "sub": admin_user["id"],
         "email": admin_user["email"],
         "role": "admin",
-        "name": admin_user["name"]
+        "name": admin_user["name"],
+        "sid": sid,
     })
     return {
         "access_token": token,
@@ -231,3 +245,24 @@ async def change_admin_password(
     store.save_state()
 
     return {"message": "Admin password successfully updated. Please use your new password on subsequent logins."}
+
+
+class LogoutRequest(BaseModel):
+    reason: str = "user_logout"
+
+
+@router.post("/logout")
+async def logout_session(
+    req: LogoutRequest = LogoutRequest(),
+    payload: Optional[dict] = Depends(get_optional_user_payload),
+):
+    """Explicitly terminate current server-side session (e.g. user logout or 30m idle timeout)."""
+    if payload and payload.get("sid"):
+        sess = store.sessions.get(payload["sid"])
+        if sess and sess.get("active"):
+            sess["active"] = False
+            sess["terminated_at"] = datetime.now(timezone.utc).isoformat()
+            sess["terminated_reason"] = req.reason or "user_logout"
+            sess["terminated_by"] = "client"
+            store.save_state()
+    return {"ok": True}

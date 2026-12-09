@@ -2,8 +2,15 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Depends, Query
+from pydantic import BaseModel
 from app.core.security import require_admin
 from app.services.seed_service import store
+from app.services.telemetry_service import (
+    build_admin_traffic_intelligence,
+    force_logoff_session,
+    force_logoff_user,
+    sweep_idle_sessions,
+)
 from app.services.email_service import send_email, send_status_update_email
 from app.schemas.job import JobCreate, JobUpdate
 
@@ -300,6 +307,86 @@ async def get_admin_visitors(admin: dict = Depends(require_admin)):
         "daily": daily,
         "recent": recent,
     }
+
+
+class BlockIpRequest(BaseModel):
+    ip: str
+    reason: str = "Blocked by administrator"
+
+
+@router.get("/traffic")
+async def get_live_traffic_intelligence(admin: dict = Depends(require_admin)):
+    """
+    Complete real-time visitor & security intelligence:
+    Visitor IP, Country, City, ISP, Bot/Suspicious scoring, Page Visited trail,
+    Logged-in User, Time Online, and active 30-min idle sessions.
+    """
+    return build_admin_traffic_intelligence()
+
+
+@router.post("/sessions/{session_id}/force-logoff")
+async def admin_force_logoff_session(session_id: str, admin: dict = Depends(require_admin)):
+    ok = force_logoff_session(session_id, admin_email=admin.get("email", "admin"))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Session not found")
+    return {"ok": True, "session_id": session_id, "message": "User session force-logged off."}
+
+
+@router.post("/users/{user_id}/force-logoff")
+async def admin_force_logoff_user(user_id: str, admin: dict = Depends(require_admin)):
+    if user_id not in store.users:
+        raise HTTPException(status_code=404, detail="User not found")
+    count = force_logoff_user(user_id, admin_email=admin.get("email", "admin"))
+    return {"ok": True, "user_id": user_id, "terminated_sessions": count}
+
+
+@router.post("/sessions/sweep-idle")
+async def admin_sweep_idle_sessions(admin: dict = Depends(require_admin)):
+    expired = sweep_idle_sessions()
+    return {"ok": True, "expired_sessions": expired}
+
+
+@router.post("/security/block-ip")
+async def admin_block_ip(req: BlockIpRequest, admin: dict = Depends(require_admin)):
+    ip = (req.ip or "").strip()
+    if not ip or ip == "unknown":
+        raise HTTPException(status_code=400, detail="Invalid IP address")
+    now_iso = datetime.now(timezone.utc).isoformat()
+    store.blocked_ips[ip] = {
+        "ip": ip,
+        "reason": req.reason or "Blocked by administrator",
+        "blocked_by": admin.get("email", "admin"),
+        "blocked_at": now_iso,
+    }
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin.get("email", "admin"),
+        "action": "BLOCK_IP",
+        "resource_type": "SECURITY",
+        "resource_id": ip,
+        "details": f"Blocked IP {ip}: {req.reason}",
+        "timestamp": datetime.now(timezone.utc),
+    })
+    store.save_state()
+    return {"ok": True, "blocked": store.blocked_ips[ip]}
+
+
+@router.post("/security/unblock-ip")
+async def admin_unblock_ip(req: BlockIpRequest, admin: dict = Depends(require_admin)):
+    ip = (req.ip or "").strip()
+    removed = store.blocked_ips.pop(ip, None)
+    if removed:
+        store.audit_logs.append({
+            "id": f"log_{uuid.uuid4().hex[:8]}",
+            "admin_email": admin.get("email", "admin"),
+            "action": "UNBLOCK_IP",
+            "resource_type": "SECURITY",
+            "resource_id": ip,
+            "details": f"Unblocked IP {ip}",
+            "timestamp": datetime.now(timezone.utc),
+        })
+        store.save_state()
+    return {"ok": True, "ip": ip}
 
 
 @router.get("/users")

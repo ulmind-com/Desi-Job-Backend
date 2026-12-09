@@ -1,0 +1,971 @@
+import asyncio
+import ipaddress
+import logging
+import re
+import time
+import uuid
+from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
+from typing import Any, Deque, Dict, List, Optional, Tuple
+
+import httpx
+from fastapi import Request
+
+from app.core.config import settings
+from app.services.seed_service import store
+
+logger = logging.getLogger(__name__)
+
+# Sliding-window memory buffers for real-time velocity & anomaly scoring
+_IP_REQUEST_TIMES: Dict[str, Deque[float]] = defaultdict(deque)
+_IP_FAILED_AUTHS: Dict[str, Deque[float]] = defaultdict(deque)
+_IP_DISTINCT_USERS: Dict[str, Dict[str, float]] = defaultdict(dict)
+_GEO_INFLIGHT: set[str] = set()
+_LAST_PERSIST_TS: float = 0.0
+
+MAX_VISITOR_PROFILES = 600
+MAX_SESSIONS = 800
+LIVE_WINDOW_SECONDS = 300       # 5 minutes = Live traffic
+RECENT_ACTIVE_SECONDS = 60      # < 1 minute = Active right now
+GEO_CACHE_TTL_HOURS = 24
+
+KNOWN_CRAWLER_SIGNATURES: List[Tuple[str, str]] = [
+    (r"googlebot|google-inspectiontool|adsbot-google|mediapartners-google", "Googlebot"),
+    (r"bingbot|msnbot|adidxbot", "Bingbot"),
+    (r"duckduckbot", "DuckDuckBot"),
+    (r"applebot", "Applebot"),
+    (r"facebookexternalhit|facebot", "Facebook Crawler"),
+    (r"twitterbot", "Twitterbot"),
+    (r"linkedinbot", "LinkedInBot"),
+    (r"whatsapp", "WhatsApp Link Preview"),
+    (r"slackbot", "Slackbot"),
+    (r"telegrambot", "TelegramBot"),
+    (r"yandexbot", "YandexBot"),
+    (r"baiduspider", "Baiduspider"),
+    (r"gptbot|chatgpt-user|oai-searchbot", "OpenAI Bot"),
+    (r"claudebot|anthropic-ai", "ClaudeBot"),
+    (r"perplexitybot", "PerplexityBot"),
+    (r"ahrefsbot", "AhrefsBot"),
+    (r"semrushbot", "SemrushBot"),
+    (r"mj12bot", "MJ12bot"),
+    (r"bytespider", "Bytespider"),
+    (r"petalbot", "PetalBot"),
+    (r"uptimerobot|pingdom|render/|cloudflare-healthchecks", "Health Monitor Bot"),
+]
+
+SCRAPER_AUTOMATION_SIGNATURES: List[Tuple[str, str]] = [
+    (r"headlesschrome", "Headless Chrome"),
+    (r"playwright", "Playwright Automation"),
+    (r"puppeteer", "Puppeteer Automation"),
+    (r"selenium|webdriver", "Selenium WebDriver"),
+    (r"phantomjs", "PhantomJS"),
+    (r"scrapy", "Scrapy Scraper"),
+    (r"python-requests|python-urllib|aiohttp|httpx", "Python HTTP Client"),
+    (r"\bcurl/", "cURL CLI"),
+    (r"\bwget/", "Wget CLI"),
+    (r"go-http-client", "Go HTTP Client"),
+    (r"postmanruntime|insomnia", "API Probe Client"),
+    (r"sqlmap|nikto|nmap|masscan|nuclei|zgrab", "Security Scanner"),
+    (r"bot\b|crawler|spider|scraper", "Generic Bot"),
+]
+
+SUSPICIOUS_PATH_PATTERNS = re.compile(
+    r"(/\.env|/\.git|/wp-login|/wp-admin|/xmlrpc\.php|/phpmyadmin|/pma\b|"
+    r"/config\.php|/actuator|/\.aws|/cgi-bin/|\.\./|<script|union\s+select|"
+    r"select\s+.*\s+from|drop\s+table|\bor\s+1\s*=\s*1)",
+    re.IGNORECASE,
+)
+
+CLOUD_HOSTING_ISP_KEYWORDS = (
+    "amazon", "aws", "google cloud", "microsoft azure", "digitalocean",
+    "linode", "akamai", "vultr", "hetzner", "ovh", "contabo", "leaseweb",
+    "oracle cloud", "choopa", "m247", "scaleway", "datacamp", "ionos",
+)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_dt(val: Any) -> Optional[datetime]:
+    if isinstance(val, datetime):
+        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
+    if isinstance(val, str) and val:
+        try:
+            dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        except Exception:
+            return None
+    return None
+
+
+def _throttled_save(force: bool = False) -> None:
+    global _LAST_PERSIST_TS
+    now_ts = time.time()
+    if force or (now_ts - _LAST_PERSIST_TS) >= 15.0:
+        _LAST_PERSIST_TS = now_ts
+        store.save_state()
+
+
+def extract_client_ip(request: Request) -> str:
+    """Resolve the true visitor IP behind Cloudflare / Render reverse proxies."""
+    for header in ("cf-connecting-ip", "true-client-ip", "x-real-ip"):
+        val = (request.headers.get(header) or "").strip()
+        if val:
+            return val.split(",")[0].strip()
+
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        for part in xff.split(","):
+            cand = part.strip()
+            if cand and not is_private_ip(cand):
+                return cand
+        first = xff.split(",")[0].strip()
+        if first:
+            return first
+
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def is_private_ip(ip: str) -> bool:
+    if not ip or ip == "unknown":
+        return True
+    try:
+        obj = ipaddress.ip_address(ip)
+        return obj.is_private or obj.is_loopback or obj.is_link_local or obj.is_reserved
+    except ValueError:
+        return True
+
+
+def parse_user_agent(ua: str) -> Dict[str, Any]:
+    raw = (ua or "").strip()
+    low = raw.lower()
+
+    bot_name: Optional[str] = None
+    is_crawler = False
+    is_automation_tool = False
+
+    if not raw:
+        return {
+            "browser": "None (Empty UA)",
+            "os": "Unknown",
+            "bot_name": "Missing User-Agent",
+            "is_crawler": False,
+            "is_automation_tool": True,
+        }
+
+    for pat, label in KNOWN_CRAWLER_SIGNATURES:
+        if re.search(pat, low):
+            bot_name = label
+            is_crawler = True
+            break
+
+    if not bot_name:
+        for pat, label in SCRAPER_AUTOMATION_SIGNATURES:
+            if re.search(pat, low):
+                bot_name = label
+                is_automation_tool = True
+                break
+
+    if "edg/" in low:
+        browser = "Edge"
+    elif "opr/" in low or "opera" in low:
+        browser = "Opera"
+    elif "brave" in low:
+        browser = "Brave"
+    elif "chrome/" in low and "chromium" not in low:
+        browser = "Chrome"
+    elif "firefox/" in low:
+        browser = "Firefox"
+    elif "safari/" in low and "chrome" not in low:
+        browser = "Safari"
+    else:
+        browser = bot_name or "Other Client"
+
+    if "iphone" in low or "ipad" in low or "ios" in low:
+        os_name = "iOS"
+    elif "android" in low:
+        os_name = "Android"
+    elif "mac os x" in low or "macintosh" in low:
+        os_name = "macOS"
+    elif "windows" in low:
+        os_name = "Windows"
+    elif "linux" in low:
+        os_name = "Linux"
+    else:
+        os_name = "Bot / Server" if (is_crawler or is_automation_tool) else "Unknown"
+
+    return {
+        "browser": browser,
+        "os": os_name,
+        "bot_name": bot_name,
+        "is_crawler": is_crawler,
+        "is_automation_tool": is_automation_tool,
+    }
+
+
+def _default_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
+    if is_private_ip(ip):
+        return {
+            "country": "Local Network",
+            "country_code": "LOCAL",
+            "region": "Private",
+            "city": "Localhost",
+            "isp": "Local / Private Network",
+            "org": "Private",
+            "asn": "",
+            "hosting": False,
+            "proxy": False,
+            "mobile": False,
+            "resolved": True,
+        }
+    return {
+        "country": cf_country or "Unknown",
+        "country_code": cf_country or "",
+        "region": "",
+        "city": "Unknown",
+        "isp": "Resolving...",
+        "org": "",
+        "asn": "",
+        "hosting": False,
+        "proxy": False,
+        "mobile": False,
+        "resolved": False,
+    }
+
+
+async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
+    """Fetch real Country, City, ISP, ASN, and Hosting/Proxy intelligence for a public IP."""
+    if ip in _GEO_INFLIGHT or is_private_ip(ip):
+        return store.ip_geo_cache.get(ip) or _default_geo(ip, cf_country)
+
+    _GEO_INFLIGHT.add(ip)
+    try:
+        geo: Optional[Dict[str, Any]] = None
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            # Primary provider: ip-api (returns country, city, isp, org, as, hosting, proxy)
+            try:
+                r = await client.get(
+                    f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,regionName,city,isp,org,as,hosting,proxy,mobile,query"
+                )
+                if r.status_code == 200:
+                    d = r.json()
+                    if d.get("status") == "success":
+                        geo = {
+                            "country": d.get("country") or cf_country or "Unknown",
+                            "country_code": d.get("countryCode") or cf_country or "",
+                            "region": d.get("regionName") or "",
+                            "city": d.get("city") or "Unknown",
+                            "isp": d.get("isp") or d.get("org") or "Unknown ISP",
+                            "org": d.get("org") or "",
+                            "asn": d.get("as") or "",
+                            "hosting": bool(d.get("hosting", False)),
+                            "proxy": bool(d.get("proxy", False)),
+                            "mobile": bool(d.get("mobile", False)),
+                            "resolved": True,
+                            "resolved_at": _now().isoformat(),
+                        }
+            except Exception:
+                pass
+
+            # Secondary fallback: ipwho.is
+            if geo is None:
+                try:
+                    r2 = await client.get(f"https://ipwho.is/{ip}")
+                    if r2.status_code == 200:
+                        d2 = r2.json()
+                        if d2.get("success"):
+                            conn = d2.get("connection") or {}
+                            sec = d2.get("security") or {}
+                            isp_val = conn.get("isp") or conn.get("org") or "Unknown ISP"
+                            geo = {
+                                "country": d2.get("country") or cf_country or "Unknown",
+                                "country_code": d2.get("country_code") or cf_country or "",
+                                "region": d2.get("region") or "",
+                                "city": d2.get("city") or "Unknown",
+                                "isp": isp_val,
+                                "org": conn.get("org") or "",
+                                "asn": str(conn.get("asn") or ""),
+                                "hosting": bool(sec.get("hosting") or any(k in isp_val.lower() for k in CLOUD_HOSTING_ISP_KEYWORDS)),
+                                "proxy": bool(sec.get("proxy") or sec.get("vpn") or sec.get("tor")),
+                                "mobile": False,
+                                "resolved": True,
+                                "resolved_at": _now().isoformat(),
+                            }
+                except Exception:
+                    pass
+
+        if geo:
+            # Cap geo cache cleanly at 1500 IPs
+            if len(store.ip_geo_cache) > 1500:
+                oldest_keys = list(store.ip_geo_cache.keys())[:300]
+                for k in oldest_keys:
+                    store.ip_geo_cache.pop(k, None)
+            store.ip_geo_cache[ip] = geo
+            # Backfill existing visitor profiles & active sessions using this IP
+            for prof in store.visitor_profiles.values():
+                if prof.get("ip") == ip:
+                    prof["country"] = geo["country"]
+                    prof["country_code"] = geo["country_code"]
+                    prof["region"] = geo["region"]
+                    prof["city"] = geo["city"]
+                    prof["isp"] = geo["isp"]
+                    prof["org"] = geo["org"]
+                    prof["asn"] = geo["asn"]
+                    prof["hosting"] = geo["hosting"]
+                    prof["proxy"] = geo["proxy"]
+            for sess in store.sessions.values():
+                if sess.get("ip") == ip:
+                    sess["country"] = geo["country"]
+                    sess["city"] = geo["city"]
+                    sess["isp"] = geo["isp"]
+            _throttled_save(force=False)
+            return geo
+    finally:
+        _GEO_INFLIGHT.discard(ip)
+
+    return store.ip_geo_cache.get(ip) or _default_geo(ip, cf_country)
+
+
+def get_cached_geo(ip: str, cf_country: str = "") -> Tuple[Dict[str, Any], bool]:
+    """Return cached geo immediately plus whether an async lookup should run."""
+    if is_private_ip(ip):
+        return _default_geo(ip, cf_country), False
+    cached = store.ip_geo_cache.get(ip)
+    if cached and cached.get("resolved"):
+        resolved_at = _parse_dt(cached.get("resolved_at"))
+        if resolved_at and (_now() - resolved_at) < timedelta(hours=GEO_CACHE_TTL_HOURS):
+            return cached, False
+    return cached or _default_geo(ip, cf_country), True
+
+
+def schedule_geo_resolution(ip: str, cf_country: str = "") -> None:
+    if is_private_ip(ip) or ip in _GEO_INFLIGHT:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+        loop.create_task(_fetch_and_cache_geo(ip, cf_country))
+    except RuntimeError:
+        pass
+
+
+def record_failed_auth(ip: str) -> None:
+    now_ts = time.time()
+    q = _IP_FAILED_AUTHS[ip]
+    q.append(now_ts)
+    while q and (now_ts - q[0]) > 600:
+        q.popleft()
+
+
+def _evaluate_risk_and_classification(
+    ip: str,
+    path: str,
+    ua_info: Dict[str, Any],
+    geo: Dict[str, Any],
+    user_id: Optional[str],
+    status_code: int = 200,
+    has_js_beacon: bool = False,
+) -> Dict[str, Any]:
+    now_ts = time.time()
+
+    # 1. Sliding 60s request velocity
+    req_q = _IP_REQUEST_TIMES[ip]
+    req_q.append(now_ts)
+    while req_q and (now_ts - req_q[0]) > 60.0:
+        req_q.popleft()
+    rpm = len(req_q)
+
+    # 2. Failed auth burst tracking (last 10 mins)
+    auth_q = _IP_FAILED_AUTHS[ip]
+    while auth_q and (now_ts - auth_q[0]) > 600.0:
+        auth_q.popleft()
+    failed_auths = len(auth_q)
+
+    # 3. Distinct logged-in accounts per IP (last 30 mins)
+    if user_id:
+        _IP_DISTINCT_USERS[ip][user_id] = now_ts
+    stale_uids = [uid for uid, ts in _IP_DISTINCT_USERS[ip].items() if (now_ts - ts) > 1800.0]
+    for uid in stale_uids:
+        _IP_DISTINCT_USERS[ip].pop(uid, None)
+    distinct_users = len(_IP_DISTINCT_USERS[ip])
+
+    risk_score = 0
+    flags: List[str] = []
+
+    if SUSPICIOUS_PATH_PATTERNS.search(path or ""):
+        risk_score += 65
+        flags.append("Sensitive / exploit path probe")
+
+    if failed_auths >= 5:
+        risk_score += 75
+        flags.append(f"Brute-force auth burst ({failed_auths} failures/10m)")
+    elif failed_auths >= 3:
+        risk_score += 45
+        flags.append(f"Multiple failed logins ({failed_auths}/10m)")
+
+    if rpm > 70:
+        risk_score += 55
+        flags.append(f"Extreme request burst ({rpm} req/min)")
+    elif rpm > 35:
+        risk_score += 35
+        flags.append(f"High-velocity scraping ({rpm} req/min)")
+
+    if ua_info.get("is_automation_tool"):
+        risk_score += 40
+        flags.append(f"Automation/scraper agent ({ua_info.get('bot_name')})")
+
+    isp_low = (geo.get("isp") or "").lower()
+    is_cloud_isp = bool(geo.get("hosting")) or any(k in isp_low for k in CLOUD_HOSTING_ISP_KEYWORDS)
+    if geo.get("proxy"):
+        risk_score += 25
+        flags.append("VPN / Proxy / Tor network")
+    elif is_cloud_isp and not ua_info.get("is_crawler"):
+        risk_score += 20
+        flags.append("Datacenter / Cloud Hosting ISP")
+
+    if distinct_users >= 4:
+        risk_score += 35
+        flags.append(f"Account switching ({distinct_users} accounts from IP)")
+
+    if status_code == 403 and ip in store.blocked_ips:
+        risk_score = max(risk_score, 90)
+        flags.append("Blocked IP attempted access")
+
+    risk_score = min(100, risk_score)
+    is_bot = bool(ua_info.get("is_crawler") or ua_info.get("is_automation_tool"))
+    if is_cloud_isp and not has_js_beacon and not ua_info.get("is_crawler") and rpm >= 5:
+        is_bot = True
+        if "Automated datacenter client" not in flags:
+            flags.append("Automated datacenter client")
+
+    is_suspicious = risk_score >= 40
+    if is_suspicious:
+        traffic_type = "suspicious"
+    elif is_bot:
+        traffic_type = "bot"
+    else:
+        traffic_type = "human"
+
+    return {
+        "risk_score": risk_score,
+        "threat_flags": flags,
+        "is_bot": is_bot,
+        "is_suspicious": is_suspicious,
+        "traffic_type": traffic_type,
+        "rpm": rpm,
+    }
+
+
+def _prune_visitor_profiles() -> None:
+    if len(store.visitor_profiles) <= MAX_VISITOR_PROFILES:
+        return
+    ordered = sorted(
+        store.visitor_profiles.items(),
+        key=lambda kv: _parse_dt(kv[1].get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc),
+    )
+    excess = len(store.visitor_profiles) - MAX_VISITOR_PROFILES
+    for k, _ in ordered[:excess]:
+        store.visitor_profiles.pop(k, None)
+
+
+def _prune_sessions() -> None:
+    if len(store.sessions) <= MAX_SESSIONS:
+        return
+    ordered = sorted(
+        store.sessions.items(),
+        key=lambda kv: _parse_dt(kv[1].get("last_activity_at")) or datetime.min.replace(tzinfo=timezone.utc),
+    )
+    excess = len(store.sessions) - MAX_SESSIONS
+    for k, _ in ordered[:excess]:
+        store.sessions.pop(k, None)
+
+
+def sweep_idle_sessions(now: Optional[datetime] = None) -> int:
+    """Expire any active user session that has been idle >= SESSION_IDLE_TIMEOUT_MINUTES (30 mins)."""
+    now = now or _now()
+    timeout_delta = timedelta(minutes=settings.SESSION_IDLE_TIMEOUT_MINUTES)
+    expired_count = 0
+    for sess in store.sessions.values():
+        if not sess.get("active", False):
+            continue
+        last_act = _parse_dt(sess.get("last_activity_at")) or _parse_dt(sess.get("created_at"))
+        if last_act and (now - last_act) >= timeout_delta:
+            sess["active"] = False
+            sess["terminated_at"] = now.isoformat()
+            sess["terminated_reason"] = "idle_30m_timeout"
+            sess["terminated_by"] = "system_auto_30m"
+            expired_count += 1
+    if expired_count > 0:
+        _throttled_save(force=True)
+    return expired_count
+
+
+def create_user_session(
+    user: Dict[str, Any],
+    request: Optional[Request] = None,
+    visitor_id: Optional[str] = None,
+) -> str:
+    """Create a real server-side tracked user session with 30-min idle timeout & geo."""
+    now = _now()
+    session_id = f"sess_{uuid.uuid4().hex[:16]}"
+    ip = extract_client_ip(request) if request else "unknown"
+    cf_country = (request.headers.get("cf-ipcountry") or "").strip() if request else ""
+    ua = (request.headers.get("user-agent") or "") if request else ""
+    ua_info = parse_user_agent(ua)
+    geo, needs_lookup = get_cached_geo(ip, cf_country)
+    if needs_lookup:
+        schedule_geo_resolution(ip, cf_country)
+
+    timeout_dt = now + timedelta(minutes=settings.SESSION_IDLE_TIMEOUT_MINUTES)
+    sess = {
+        "session_id": session_id,
+        "user_id": user.get("id"),
+        "user_name": user.get("name"),
+        "user_email": user.get("email"),
+        "user_role": user.get("role"),
+        "visitor_id": visitor_id,
+        "ip": ip,
+        "country": geo.get("country"),
+        "city": geo.get("city"),
+        "isp": geo.get("isp"),
+        "browser": ua_info.get("browser"),
+        "os": ua_info.get("os"),
+        "created_at": now.isoformat(),
+        "last_activity_at": now.isoformat(),
+        "expires_idle_at": timeout_dt.isoformat(),
+        "active": True,
+        "terminated_at": None,
+        "terminated_reason": None,
+        "terminated_by": None,
+    }
+    store.sessions[session_id] = sess
+    _prune_sessions()
+    _throttled_save(force=True)
+    return session_id
+
+
+def validate_and_touch_session(
+    payload: Dict[str, Any],
+    touch_activity: bool = True,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Verify JWT against server-side session state, 30-min idle timeout, and Admin force-logoff.
+    Returns (is_valid, error_message).
+    """
+    now = _now()
+    user_id = payload.get("sub")
+    user = store.users.get(user_id) if user_id else None
+    if user and not user.get("is_active", True):
+        return False, "Account suspended by administrator."
+
+    # Check user-wide force_logout_before timestamp (covers both new and legacy JWTs)
+    if user and user.get("force_logout_before"):
+        cutoff = _parse_dt(user.get("force_logout_before"))
+        iat_ts = payload.get("iat")
+        if cutoff and isinstance(iat_ts, (int, float)):
+            issued_at = datetime.fromtimestamp(float(iat_ts), tz=timezone.utc)
+            if issued_at <= cutoff:
+                return False, "Your session was force-logged off by an administrator. Please sign in again."
+
+    sid = payload.get("sid")
+    if not sid:
+        # Legacy token without sid: still honor global idle / force_logout_before
+        return True, None
+
+    sess = store.sessions.get(sid)
+    if not sess:
+        return True, None
+
+    if not sess.get("active", False):
+        reason = sess.get("terminated_reason")
+        if reason == "idle_30m_timeout":
+            return False, "Session expired after 30 minutes of inactivity. Please sign in again."
+        if reason == "admin_forced_logoff":
+            return False, "You were force-logged off by an administrator. Please sign in again."
+        return False, "Session has ended. Please sign in again."
+
+    # Enforce 30-minute idle timeout
+    timeout_delta = timedelta(minutes=settings.SESSION_IDLE_TIMEOUT_MINUTES)
+    last_act = _parse_dt(sess.get("last_activity_at")) or _parse_dt(sess.get("created_at"))
+    if last_act and (now - last_act) >= timeout_delta:
+        sess["active"] = False
+        sess["terminated_at"] = now.isoformat()
+        sess["terminated_reason"] = "idle_30m_timeout"
+        sess["terminated_by"] = "system_auto_30m"
+        _throttled_save(force=True)
+        return False, "Session expired after 30 minutes of inactivity. Please sign in again."
+
+    if touch_activity:
+        sess["last_activity_at"] = now.isoformat()
+        sess["expires_idle_at"] = (now + timeout_delta).isoformat()
+        _throttled_save(force=False)
+
+    return True, None
+
+
+def force_logoff_session(session_id: str, admin_email: str = "admin") -> bool:
+    sess = store.sessions.get(session_id)
+    if not sess:
+        return False
+    now = _now()
+    sess["active"] = False
+    sess["terminated_at"] = now.isoformat()
+    sess["terminated_reason"] = "admin_forced_logoff"
+    sess["terminated_by"] = admin_email
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "FORCE_LOGOFF_SESSION",
+        "resource_type": "SESSION",
+        "resource_id": session_id,
+        "details": f"Force logged off user {sess.get('user_email') or sess.get('user_id')} (IP {sess.get('ip')}).",
+        "timestamp": now,
+    })
+    store.save_state()
+    return True
+
+
+def force_logoff_user(user_id: str, admin_email: str = "admin") -> int:
+    """Immediately terminate ALL active sessions for a user and invalidate prior JWTs."""
+    now = _now()
+    terminated = 0
+    for sess in store.sessions.values():
+        if sess.get("user_id") == user_id and sess.get("active", False):
+            sess["active"] = False
+            sess["terminated_at"] = now.isoformat()
+            sess["terminated_reason"] = "admin_forced_logoff"
+            sess["terminated_by"] = admin_email
+            terminated += 1
+
+    user = store.users.get(user_id)
+    if user:
+        user["force_logout_before"] = now.isoformat()
+
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "FORCE_LOGOFF_USER",
+        "resource_type": "USER",
+        "resource_id": user_id,
+        "details": f"Force logged off user {user.get('email') if user else user_id} ({terminated} active sessions).",
+        "timestamp": now,
+    })
+    store.save_state()
+    return terminated
+
+
+async def record_telemetry_event(
+    request: Request,
+    path: str,
+    visitor_id: Optional[str] = None,
+    referrer: Optional[str] = None,
+    page_title: Optional[str] = None,
+    event_type: str = "pageview",
+    user_payload: Optional[Dict[str, Any]] = None,
+    source: str = "frontend",
+    status_code: int = 200,
+) -> Dict[str, Any]:
+    """
+    Master telemetry recorder for both frontend JS beacons & backend global middleware.
+    Tracks IP, Country, City, ISP, Bot/Suspicious scoring, Page Visited trail, Logged-in User, and Time Online.
+    """
+    now = _now()
+    ip = extract_client_ip(request)
+    cf_country = (request.headers.get("cf-ipcountry") or "").strip()
+    ua = (request.headers.get("user-agent") or "")
+    ua_info = parse_user_agent(ua)
+
+    geo, needs_lookup = get_cached_geo(ip, cf_country)
+    if needs_lookup:
+        if source == "frontend":
+            # Fast non-blocking lookup on first visit so Country/City/ISP appear immediately
+            geo = await _fetch_and_cache_geo(ip, cf_country)
+        else:
+            schedule_geo_resolution(ip, cf_country)
+
+    user_id = user_payload.get("sub") if user_payload else None
+    sid = user_payload.get("sid") if user_payload else None
+    user_obj = store.users.get(user_id) if user_id else None
+
+    clean_vid = (visitor_id or "").strip()
+    visitor_key = clean_vid if clean_vid else f"ip_{ip}"
+
+    risk = _evaluate_risk_and_classification(
+        ip=ip,
+        path=path,
+        ua_info=ua_info,
+        geo=geo,
+        user_id=user_id,
+        status_code=status_code,
+        has_js_beacon=(source == "frontend"),
+    )
+
+    profile = store.visitor_profiles.get(visitor_key)
+    is_new_profile = profile is None
+    if profile is None:
+        profile = {
+            "visitor_id": visitor_key,
+            "ip": ip,
+            "country": geo.get("country", "Unknown"),
+            "country_code": geo.get("country_code", ""),
+            "region": geo.get("region", ""),
+            "city": geo.get("city", "Unknown"),
+            "isp": geo.get("isp", "Unknown"),
+            "org": geo.get("org", ""),
+            "asn": geo.get("asn", ""),
+            "hosting": bool(geo.get("hosting", False)),
+            "proxy": bool(geo.get("proxy", False)),
+            "user_agent": ua[:300],
+            "browser": ua_info["browser"],
+            "os": ua_info["os"],
+            "bot_name": ua_info["bot_name"],
+            "traffic_type": risk["traffic_type"],
+            "is_bot": risk["is_bot"],
+            "is_suspicious": risk["is_suspicious"],
+            "risk_score": risk["risk_score"],
+            "threat_flags": risk["threat_flags"],
+            "user_id": None,
+            "user_name": None,
+            "user_email": None,
+            "user_role": None,
+            "session_id": None,
+            "first_seen_at": now.isoformat(),
+            "last_seen_at": now.isoformat(),
+            "active_seconds": 0,
+            "current_path": path[:200],
+            "referrer": (referrer or "")[:200] or None,
+            "page_views_count": 0,
+            "request_count": 0,
+            "visited_pages": [],
+        }
+        store.visitor_profiles[visitor_key] = profile
+    else:
+        # Update elapsed active time cleanly (cap single interval at 60s to avoid sleep/close distortion)
+        prev_dt = _parse_dt(profile.get("last_seen_at"))
+        if prev_dt:
+            delta_s = int((now - prev_dt).total_seconds())
+            if 0 < delta_s <= 60:
+                profile["active_seconds"] = int(profile.get("active_seconds", 0)) + delta_s
+        profile["last_seen_at"] = now.isoformat()
+        profile["ip"] = ip
+        if geo.get("resolved"):
+            profile["country"] = geo.get("country", profile.get("country"))
+            profile["country_code"] = geo.get("country_code", profile.get("country_code"))
+            profile["region"] = geo.get("region", profile.get("region"))
+            profile["city"] = geo.get("city", profile.get("city"))
+            profile["isp"] = geo.get("isp", profile.get("isp"))
+            profile["org"] = geo.get("org", profile.get("org"))
+            profile["asn"] = geo.get("asn", profile.get("asn"))
+            profile["hosting"] = bool(geo.get("hosting", False))
+            profile["proxy"] = bool(geo.get("proxy", False))
+        profile["browser"] = ua_info["browser"]
+        profile["os"] = ua_info["os"]
+        if ua_info["bot_name"]:
+            profile["bot_name"] = ua_info["bot_name"]
+
+        # Escalate threat / bot intelligence cleanly without dropping past evidence
+        profile["risk_score"] = max(int(profile.get("risk_score", 0)), risk["risk_score"])
+        merged_flags = list(dict.fromkeys([*(profile.get("threat_flags") or []), *risk["threat_flags"]]))
+        profile["threat_flags"] = merged_flags[-10:]
+        profile["is_bot"] = bool(profile.get("is_bot") or risk["is_bot"])
+        profile["is_suspicious"] = bool(profile.get("is_suspicious") or risk["is_suspicious"] or profile["risk_score"] >= 40)
+        profile["traffic_type"] = (
+            "suspicious" if profile["is_suspicious"] else ("bot" if profile["is_bot"] else "human")
+        )
+
+    # Link logged-in user + active session
+    if user_obj:
+        profile["user_id"] = user_obj.get("id")
+        profile["user_name"] = user_obj.get("name")
+        profile["user_email"] = user_obj.get("email")
+        profile["user_role"] = user_obj.get("role")
+    if sid:
+        profile["session_id"] = sid
+        sess = store.sessions.get(sid)
+        if sess and not sess.get("visitor_id"):
+            sess["visitor_id"] = visitor_key
+
+    profile["request_count"] = int(profile.get("request_count", 0)) + 1
+
+    # Record visited page trail (skip duplicate noisy heartbeats for the same path)
+    clean_path = (path or "/")[:200]
+    if event_type != "heartbeat":
+        profile["current_path"] = clean_path
+        profile["page_views_count"] = int(profile.get("page_views_count", 0)) + 1
+        trail: List[Dict[str, Any]] = profile.setdefault("visited_pages", [])
+        if not trail or trail[-1].get("path") != clean_path:
+            trail.append({
+                "path": clean_path,
+                "title": (page_title or "")[:120] or None,
+                "referrer": (referrer or "")[:200] or None,
+                "timestamp": now.isoformat(),
+            })
+            if len(trail) > 40:
+                profile["visited_pages"] = trail[-40:]
+        else:
+            trail[-1]["timestamp"] = now.isoformat()
+
+        # Also update aggregate daily/recent counters cleanly when source == frontend or pageview
+        if source == "frontend":
+            today_key = now.strftime("%Y-%m-%d")
+            visits = store.visits
+            visits["total_visits"] = int(visits.get("total_visits", 0)) + 1
+            if visitor_key not in visits["unique_visitor_ids"]:
+                visits["unique_visitor_ids"].append(visitor_key)
+
+            daily = visits.setdefault("daily", {})
+            day_entry = daily.setdefault(today_key, {"visits": 0, "unique_ids": []})
+            day_entry["visits"] = int(day_entry.get("visits", 0)) + 1
+            if visitor_key not in day_entry["unique_ids"]:
+                day_entry["unique_ids"].append(visitor_key)
+
+            recent = visits.setdefault("recent", [])
+            recent.append({
+                "path": clean_path,
+                "visitor_id": visitor_key,
+                "ip": ip,
+                "country": profile["country"],
+                "city": profile["city"],
+                "isp": profile["isp"],
+                "traffic_type": profile["traffic_type"],
+                "user_email": profile.get("user_email"),
+                "referrer": (referrer or "")[:200] or None,
+                "timestamp": now.isoformat(),
+            })
+            if len(recent) > 200:
+                visits["recent"] = recent[-200:]
+
+    _prune_visitor_profiles()
+    _throttled_save(force=is_new_profile or risk["is_suspicious"] or event_type != "heartbeat")
+
+    return {
+        "visitor_id": visitor_key,
+        "traffic_type": profile["traffic_type"],
+        "risk_score": profile["risk_score"],
+        "total_visits": int(store.visits.get("total_visits", 0)),
+        "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
+    }
+
+
+def build_admin_traffic_intelligence() -> Dict[str, Any]:
+    """
+    Aggregate full real-time visitor telemetry, geo/ISP stats, bots, suspicious threats,
+    active sessions with 30-min idle countdown, and Force Logoff controls.
+    """
+    now = _now()
+    sweep_idle_sessions(now)
+
+    visitors_out: List[Dict[str, Any]] = []
+    live_count = 0
+    active_human_count = 0
+    bot_count = 0
+    suspicious_count = 0
+    country_counts: Dict[str, int] = defaultdict(int)
+    city_counts: Dict[str, int] = defaultdict(int)
+    isp_counts: Dict[str, int] = defaultdict(int)
+    page_counts: Dict[str, int] = defaultdict(int)
+
+    for prof in store.visitor_profiles.values():
+        last_dt = _parse_dt(prof.get("last_seen_at"))
+        seconds_ago = max(0, int((now - last_dt).total_seconds())) if last_dt else 999999
+        is_live = seconds_ago <= LIVE_WINDOW_SECONDS
+        status = (
+            "active_now" if seconds_ago <= RECENT_ACTIVE_SECONDS
+            else "live" if is_live
+            else "idle" if seconds_ago <= 1800
+            else "offline"
+        )
+
+        # Resolve latest session state if logged in
+        sid = prof.get("session_id")
+        sess = store.sessions.get(sid) if sid else None
+        session_active = bool(sess and sess.get("active"))
+        idle_seconds_left = 0
+        if sess and session_active:
+            exp_dt = _parse_dt(sess.get("expires_idle_at"))
+            if exp_dt:
+                idle_seconds_left = max(0, int((exp_dt - now).total_seconds()))
+
+        if is_live:
+            live_count += 1
+        ttype = prof.get("traffic_type", "human")
+        if ttype == "suspicious":
+            suspicious_count += 1
+        elif ttype == "bot":
+            bot_count += 1
+        elif is_live:
+            active_human_count += 1
+
+        c_name = prof.get("country") or "Unknown"
+        city_name = prof.get("city") or "Unknown"
+        isp_name = prof.get("isp") or "Unknown"
+        country_counts[c_name] += 1
+        if city_name != "Unknown":
+            city_counts[f"{city_name}, {prof.get('country_code') or c_name}"] += 1
+        if isp_name not in ("Unknown", "Resolving..."):
+            isp_counts[isp_name] += 1
+        for vp in prof.get("visited_pages") or []:
+            p = vp.get("path")
+            if p:
+                page_counts[p] += 1
+
+        visitors_out.append({
+            **prof,
+            "is_live": is_live,
+            "seconds_since_last_seen": seconds_ago,
+            "presence_status": status,
+            "session_active": session_active,
+            "idle_logoff_seconds_left": idle_seconds_left,
+            "is_ip_blocked": prof.get("ip") in store.blocked_ips,
+        })
+
+    visitors_out.sort(key=lambda x: _parse_dt(x.get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
+    # Sessions list (active & recently terminated/expired)
+    sessions_out: List[Dict[str, Any]] = []
+    active_sessions_count = 0
+    for sess in store.sessions.values():
+        is_act = bool(sess.get("active"))
+        idle_left = 0
+        if is_act:
+            active_sessions_count += 1
+            exp_dt = _parse_dt(sess.get("expires_idle_at"))
+            if exp_dt:
+                idle_left = max(0, int((exp_dt - now).total_seconds()))
+        sessions_out.append({
+            **sess,
+            "idle_logoff_seconds_left": idle_left,
+            "timeout_minutes": settings.SESSION_IDLE_TIMEOUT_MINUTES,
+        })
+    sessions_out.sort(
+        key=lambda x: (1 if x.get("active") else 0, _parse_dt(x.get("last_activity_at")) or datetime.min.replace(tzinfo=timezone.utc)),
+        reverse=True,
+    )
+
+    def _top_list(d: Dict[str, int], limit: int = 8) -> List[Dict[str, Any]]:
+        return [{"name": k, "count": v} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:limit]]
+
+    return {
+        "summary": {
+            "total_tracked_visitors": len(visitors_out),
+            "live_visitors": live_count,
+            "live_humans": active_human_count,
+            "bot_visitors": bot_count,
+            "suspicious_visitors": suspicious_count,
+            "active_logged_in_sessions": active_sessions_count,
+            "blocked_ips_count": len(store.blocked_ips),
+            "idle_timeout_minutes": settings.SESSION_IDLE_TIMEOUT_MINUTES,
+            "total_visits": int(store.visits.get("total_visits", 0)),
+            "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
+        },
+        "visitors": visitors_out[:200],
+        "sessions": sessions_out[:120],
+        "blocked_ips": list(store.blocked_ips.values()),
+        "top_countries": _top_list(country_counts),
+        "top_cities": _top_list(city_counts),
+        "top_isps": _top_list(isp_counts),
+        "top_pages": _top_list(page_counts, 10),
+        "generated_at": now.isoformat(),
+    }

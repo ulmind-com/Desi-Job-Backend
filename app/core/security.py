@@ -23,10 +23,12 @@ def get_password_hash(password: str) -> str:
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     to_encode = data.copy()
+    now = datetime.now(timezone.utc)
     if expires_delta:
-        expire = datetime.now(timezone.utc) + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    to_encode.setdefault("iat", int(now.timestamp()))
     to_encode.update({"exp": expire})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
@@ -51,6 +53,15 @@ async def get_current_user_payload(credentials: Optional[HTTPAuthorizationCreden
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired access token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    # Enforce 30-min idle timeout & Admin Force Logoff
+    from app.services.telemetry_service import validate_and_touch_session
+    valid, reason = validate_and_touch_session(payload, touch_activity=True)
+    if not valid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=reason or "Session expired. Please sign in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
     return payload

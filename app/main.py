@@ -1,13 +1,17 @@
 import os
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import settings
 from app.core.database import db_manager
 from app.core.firebase import init_firebase
+from app.core.security import decode_access_token
+from app.services.seed_service import store
+from app.services.telemetry_service import extract_client_ip, record_telemetry_event
 from app.routers import (
     auth, users, jobs, applications, resumes,
     categories, admin, notifications, health, content, locations, analytics, billing
@@ -55,6 +59,64 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def telemetry_and_security_middleware(request: Request, call_next):
+    """Global edge-to-origin telemetry, exploit probe detection, and blocked-IP enforcement."""
+    path = request.url.path or "/"
+    method = request.method.upper()
+
+    if method == "OPTIONS" or path.startswith(("/uploads", "/health", "/docs", "/redoc", "/openapi.json")):
+        return await call_next(request)
+
+    ip = extract_client_ip(request)
+    auth_hdr = request.headers.get("authorization") or ""
+    user_payload = None
+    if auth_hdr.lower().startswith("bearer "):
+        user_payload = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
+
+    # Enforce IP blacklist unless authenticated admin is managing the console
+    if ip in store.blocked_ips and not (user_payload and user_payload.get("role") in ("admin", "super_admin")):
+        try:
+            await record_telemetry_event(
+                request=request,
+                path=f"{method} {path}",
+                event_type="pageview",
+                user_payload=user_payload,
+                source="api",
+                status_code=403,
+            )
+        except Exception:
+            pass
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Access blocked by Desi Jobs security policy."},
+            headers={"Access-Control-Allow-Origin": "*"},
+        )
+
+    response = await call_next(request)
+
+    # Record direct API/bot/scraper/probe traffic (frontend JS visits already record via /analytics/visit; skip benign admin polling)
+    if not path.startswith("/api/v1/analytics/visit") and (
+        not path.startswith("/api/v1/admin") or response.status_code in (401, 403)
+    ):
+        try:
+            vid_hdr = request.headers.get("x-visitor-id")
+            full_path = f"{path}?{request.url.query}" if request.url.query else path
+            await record_telemetry_event(
+                request=request,
+                path=full_path,
+                visitor_id=vid_hdr,
+                event_type="pageview" if method == "GET" else "api",
+                user_payload=user_payload,
+                source="api",
+                status_code=response.status_code,
+            )
+        except Exception as exc:
+            logger.debug(f"Telemetry middleware skipped: {exc}")
+
+    return response
 
 # Mount uploads static directory
 uploads_dir = settings.UPLOAD_DIR

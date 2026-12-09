@@ -58,6 +58,10 @@ class InMemoryStore:
         self.notifications: Dict[str, Dict[str, Any]] = {}
         self.audit_logs: List[Dict[str, Any]] = []
         self.visits: Dict[str, Any] = _default_visits()
+        self.visitor_profiles: Dict[str, Dict[str, Any]] = {}
+        self.sessions: Dict[str, Dict[str, Any]] = {}
+        self.ip_geo_cache: Dict[str, Dict[str, Any]] = {}
+        self.blocked_ips: Dict[str, Dict[str, Any]] = {}
         self.initialized = False
 
     def export_state(self) -> Dict[str, Any]:
@@ -70,6 +74,10 @@ class InMemoryStore:
             "notifications": self.notifications,
             "audit_logs": self.audit_logs,
             "visits": self.visits,
+            "visitor_profiles": self.visitor_profiles,
+            "sessions": self.sessions,
+            "ip_geo_cache": self.ip_geo_cache,
+            "blocked_ips": self.blocked_ips,
         })
 
     def import_state(self, raw: Dict[str, Any]) -> bool:
@@ -89,6 +97,10 @@ class InMemoryStore:
             "daily": dict(visits.get("daily", {})),
             "recent": list(visits.get("recent", [])),
         }
+        self.visitor_profiles = _deserialize_value(raw.get("visitor_profiles", {}))
+        self.sessions = _deserialize_value(raw.get("sessions", {}))
+        self.ip_geo_cache = _deserialize_value(raw.get("ip_geo_cache", {}))
+        self.blocked_ips = _deserialize_value(raw.get("blocked_ips", {}))
         return True
 
     def save_state(self) -> None:
