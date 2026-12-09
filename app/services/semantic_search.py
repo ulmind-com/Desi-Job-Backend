@@ -23,6 +23,12 @@ SEMANTIC_CLUSTERS: List[Tuple[str, ...]] = (
         "smoke shop",
         "liquor store",
         "mart",
+        "grocery store",
+        "indian grocery",
+        "retail",
+        "store associate",
+        "stocking",
+        "sales associate",
     ),
     (
         "hotel",
@@ -31,10 +37,116 @@ SEMANTIC_CLUSTERS: List[Tuple[str, ...]] = (
         "night audit",
         "desk clerk",
         "receptionist",
+        "medical receptionist",
+        "dental receptionist",
+        "front office",
         "inn",
         "hospitality",
         "lobby",
         "check in",
+    ),
+    (
+        "back office",
+        "back desk",
+        "office assistant",
+        "office clerk",
+        "administrative assistant",
+        "administrative support",
+        "clerical",
+        "data entry",
+        "document processing",
+        "filing clerk",
+        "records clerk",
+        "operations assistant",
+        "office coordinator",
+        "bookkeeping",
+        "accounting assistant",
+    ),
+    (
+        "cash",
+        "cash job",
+        "cash jobs",
+        "cash paying",
+        "cash paid",
+        "daily cash",
+        "same day cash",
+        "immediate cash",
+        "daily pay",
+        "same day pay",
+        "weekly pay",
+        "next day pay",
+        "instant pay",
+        "daily wage",
+        "daily payout",
+        "quick payment",
+        "tips",
+    ),
+    (
+        "odd jobs",
+        "odd job",
+        "side job",
+        "extra income",
+        "extra money",
+        "handyman",
+        "general labor",
+        "helper",
+        "moving",
+        "packing",
+        "delivery helper",
+        "temporary",
+        "gig",
+        "on demand",
+        "short term",
+    ),
+    (
+        "no experience",
+        "entry level",
+        "beginner",
+        "first job",
+        "training provided",
+        "no degree",
+        "without degree",
+        "unskilled",
+        "immediate hiring",
+        "hiring immediately",
+        "urgent hiring",
+        "hiring now",
+        "immediate start",
+        "quick hire",
+    ),
+    (
+        "weekend",
+        "saturday",
+        "sunday",
+        "evening",
+        "night shift",
+        "overnight",
+        "morning shift",
+        "second shift",
+        "after work",
+        "flexible hours",
+        "flexible schedule",
+    ),
+    (
+        "remote",
+        "work from home",
+        "virtual assistant",
+        "online typing",
+        "customer service",
+        "call center",
+    ),
+    (
+        "hindi",
+        "bengali",
+        "punjabi",
+        "gujarati",
+        "tamil",
+        "telugu",
+        "urdu",
+        "marathi",
+        "nepali",
+        "indian community",
+        "south asian",
     ),
     (
         "cleaning",
@@ -314,9 +426,30 @@ def score_job_semantic(job: Dict[str, Any], expanded: Dict[str, Any]) -> float:
     location = f"{job.get('location', '')} {job.get('city', '')} {job.get('state', '')}".lower()
     description = str(job.get("description", "")).lower()
     emp_type = str(job.get("employment_type", "")).lower()
+    sal_period = str(job.get("salary_period", "")).lower()
+    exp_level = str(job.get("experience_level", "")).lower()
+    work_mode = str(job.get("work_mode", "")).lower()
+    try:
+        min_exp = float(job.get("min_experience_years") or 0)
+    except (TypeError, ValueError):
+        min_exp = 0.0
 
-    full_corpus = f"{title} {category} {company} {skills} {location} {description} {emp_type}"
+    full_corpus = f"{title} {category} {company} {skills} {location} {description} {emp_type} {sal_period} {exp_level} {work_mode}"
     score = 0.0
+
+    # Intent-attribute bonus matching for high-intent USA searches
+    if any(k in raw for k in ("cash", "daily pay", "same day pay", "daily wage", "instant pay")):
+        if emp_type == "daily wage" or sal_period in ("day", "hour"):
+            score += 22.0
+    if any(k in raw for k in ("part time", "part-time", "weekend", "evening", "student")):
+        if emp_type == "part-time":
+            score += 26.0
+    if any(k in raw for k in ("no experience", "entry level", "beginner", "without experience")):
+        if min_exp == 0 or "entry" in exp_level or "fresher" in exp_level or "no exp" in exp_level:
+            score += 22.0
+    if "remote" in raw or "work from home" in raw:
+        if work_mode == "remote":
+            score += 28.0
 
     # 1. Exact phrase boost
     if raw and raw in title:

@@ -937,3 +937,84 @@ async def get_audit_logs(admin: dict = Depends(require_admin)):
     logs = store.audit_logs.copy()
     logs.sort(key=lambda x: _parse_dt(x.get("timestamp")) or now, reverse=True)
     return {"logs": logs, "total": len(logs)}
+
+
+@router.get("/seo-health")
+async def get_seo_health(admin: dict = Depends(require_admin)):
+    """Compute real indexability, JobPosting structured-data quality, and SEO coverage metrics."""
+    from app.routers.locations import resolve_us_state
+
+    all_jobs = list(store.jobs.values())
+    active_jobs = [
+        j for j in all_jobs
+        if j.get("status") == "active" and j.get("moderation_status") == "approved"
+    ]
+    expired_or_inactive = [j for j in all_jobs if j not in active_jobs]
+
+    active_states: Dict[str, int] = {}
+    active_cities: Dict[str, int] = {}
+    active_categories: Dict[str, int] = {}
+    issues: List[Dict[str, str]] = []
+
+    for j in active_jobs:
+        cat = str(j.get("category") or "Uncategorized").strip()
+        active_categories[cat] = active_categories.get(cat, 0) + 1
+
+        loc = str(j.get("location") or "").strip()
+        city = str(j.get("city") or (loc.split(",")[0].strip() if "," in loc else "")).strip()
+        if city:
+            active_cities[city] = active_cities.get(city, 0) + 1
+
+        state_hint = str(j.get("state") or (loc.split(",")[1].replace("USA", "").strip() if "," in loc else loc)).strip()
+        resolved = resolve_us_state(state_hint) if state_hint else None
+        if resolved:
+            key = f"{resolved['name']} ({resolved['code']})"
+            active_states[key] = active_states.get(key, 0) + 1
+
+        # Structured data / JobPosting audit per active job
+        desc = str(j.get("description") or "").strip()
+        title = str(j.get("title") or "").strip()
+        if not title or len(title) < 4:
+            issues.append({"job_id": j.get("id", ""), "title": title or "(empty)", "issue": "Title too short (<4 chars) for Google Jobs"})
+        if len(desc) < 40:
+            issues.append({"job_id": j.get("id", ""), "title": title or j.get("id", ""), "issue": "Description <40 chars (thin JobPosting)"})
+        if not loc:
+            issues.append({"job_id": j.get("id", ""), "title": title or j.get("id", ""), "issue": "Missing jobLocation address"})
+        if not j.get("min_salary") and not j.get("max_salary"):
+            issues.append({"job_id": j.get("id", ""), "title": title or j.get("id", ""), "issue": "No salary range provided (baseSalary omitted)"})
+
+    return {
+        "site_url": "https://hireadesi.com",
+        "sitemap_url": "https://hireadesi.com/sitemap.xml",
+        "robots_url": "https://hireadesi.com/robots.txt",
+        "counts": {
+            "total_jobs_in_db": len(all_jobs),
+            "active_indexable_jobs": len(active_jobs),
+            "expired_or_inactive_jobs": len(expired_or_inactive),
+            "active_categories": len(active_categories),
+            "active_states": len(active_states),
+            "active_cities": len(active_cities),
+            "structured_data_warnings": len(issues),
+        },
+        "top_states": sorted(
+            [{"label": k, "jobs": v} for k, v in active_states.items()],
+            key=lambda x: x["jobs"],
+            reverse=True,
+        )[:15],
+        "top_cities": sorted(
+            [{"label": k, "jobs": v} for k, v in active_cities.items()],
+            key=lambda x: x["jobs"],
+            reverse=True,
+        )[:15],
+        "top_categories": sorted(
+            [{"label": k, "jobs": v} for k, v in active_categories.items()],
+            key=lambda x: x["jobs"],
+            reverse=True,
+        ),
+        "job_issues": issues[:30],
+        "integrations": {
+            "google_search_console_connected": False,
+            "ga4_connected": False,
+            "note": "Organic clicks, impressions, and CTR require connecting Google Search Console / GA4 OAuth credentials; zero simulated metrics are shown.",
+        },
+    }
