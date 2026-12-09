@@ -9,7 +9,9 @@ from app.services.telemetry_service import (
     build_admin_traffic_intelligence,
     force_logoff_session,
     force_logoff_user,
+    get_cookie_config,
     sweep_idle_sessions,
+    update_cookie_config,
 )
 from app.services.email_service import send_email, send_status_update_email
 from app.schemas.job import JobCreate, JobUpdate
@@ -369,6 +371,32 @@ async def admin_block_ip(req: BlockIpRequest, admin: dict = Depends(require_admi
     })
     store.save_state()
     return {"ok": True, "blocked": store.blocked_ips[ip]}
+
+
+class CookieConfigUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    title: Optional[str] = None
+    message: Optional[str] = None
+    reject_label: Optional[str] = None
+    accept_label: Optional[str] = None
+    accept_all_label: Optional[str] = None
+    privacy_url: Optional[str] = None
+
+
+@router.get("/cookie-config")
+async def admin_get_cookie_config(admin: dict = Depends(require_admin)):
+    return get_cookie_config()
+
+
+@router.put("/cookie-config")
+async def admin_update_cookie_config(
+    req: CookieConfigUpdate,
+    admin: dict = Depends(require_admin),
+):
+    return update_cookie_config(
+        req.model_dump(exclude_unset=True),
+        admin_email=admin.get("email", "admin"),
+    )
 
 
 @router.post("/security/unblock-ip")

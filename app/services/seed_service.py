@@ -48,6 +48,18 @@ def _default_visits() -> Dict[str, Any]:
     }
 
 
+def _default_cookie_config() -> Dict[str, Any]:
+    return {
+        "enabled": True,
+        "title": "Cookie Preferences",
+        "message": "We use essential cookies to keep Desi Jobs secure and analytics to improve US job matching.",
+        "reject_label": "Reject",
+        "accept_label": "Accept",
+        "accept_all_label": "Accept All",
+        "privacy_url": "/privacy-policy",
+    }
+
+
 class InMemoryStore:
     def __init__(self):
         self.users: Dict[str, Dict[str, Any]] = {}
@@ -62,6 +74,8 @@ class InMemoryStore:
         self.sessions: Dict[str, Dict[str, Any]] = {}
         self.ip_geo_cache: Dict[str, Dict[str, Any]] = {}
         self.blocked_ips: Dict[str, Dict[str, Any]] = {}
+        self.cookie_consents: List[Dict[str, Any]] = []
+        self.cookie_config: Dict[str, Any] = _default_cookie_config()
         self.initialized = False
 
     def export_state(self) -> Dict[str, Any]:
@@ -78,6 +92,8 @@ class InMemoryStore:
             "sessions": self.sessions,
             "ip_geo_cache": self.ip_geo_cache,
             "blocked_ips": self.blocked_ips,
+            "cookie_consents": self.cookie_consents,
+            "cookie_config": self.cookie_config,
         })
 
     def import_state(self, raw: Dict[str, Any]) -> bool:
@@ -101,6 +117,11 @@ class InMemoryStore:
         self.sessions = _deserialize_value(raw.get("sessions", {}))
         self.ip_geo_cache = _deserialize_value(raw.get("ip_geo_cache", {}))
         self.blocked_ips = _deserialize_value(raw.get("blocked_ips", {}))
+        self.cookie_consents = _deserialize_value(raw.get("cookie_consents", []))
+        self.cookie_config = {
+            **_default_cookie_config(),
+            **(raw.get("cookie_config") or {}),
+        }
         return True
 
     def save_state(self) -> None:

@@ -849,6 +849,90 @@ async def record_telemetry_event(
     }
 
 
+def get_cookie_config() -> Dict[str, Any]:
+    return dict(store.cookie_config or {})
+
+
+def update_cookie_config(updates: Dict[str, Any], admin_email: str = "admin") -> Dict[str, Any]:
+    cfg = dict(store.cookie_config or {})
+    for key in ("enabled", "title", "message", "reject_label", "accept_label", "accept_all_label", "privacy_url"):
+        if key in updates and updates[key] is not None:
+            cfg[key] = updates[key]
+    store.cookie_config = cfg
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "UPDATE_COOKIE_BANNER_CONFIG",
+        "resource_type": "SETTINGS",
+        "resource_id": "cookie_config",
+        "details": f"Updated dynamic cookie consent widget (enabled={cfg.get('enabled')}).",
+        "timestamp": _now(),
+    })
+    store.save_state()
+    return dict(store.cookie_config)
+
+
+async def record_cookie_consent(
+    request: Request,
+    choice: str,
+    visitor_id: Optional[str] = None,
+    path: str = "/",
+    user_payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Record visitor's cookie choice ('reject' | 'accept' | 'accept_all') AND trace IP, Country, City & ISP
+    even when the visitor clicks Reject.
+    """
+    norm_choice = choice if choice in ("reject", "accept", "accept_all") else "accept"
+    now = _now()
+    stats = await record_telemetry_event(
+        request=request,
+        path=path or "/",
+        visitor_id=visitor_id,
+        event_type="pageview",
+        user_payload=user_payload,
+        source="frontend",
+        status_code=200,
+    )
+    visitor_key = stats["visitor_id"]
+    prof = store.visitor_profiles.get(visitor_key) or {}
+    prof["cookie_consent"] = norm_choice
+    prof["cookie_consent_at"] = now.isoformat()
+
+    event_row = {
+        "id": f"ck_{uuid.uuid4().hex[:10]}",
+        "visitor_id": visitor_key,
+        "choice": norm_choice,
+        "ip": prof.get("ip", extract_client_ip(request)),
+        "country": prof.get("country", "Unknown"),
+        "country_code": prof.get("country_code", ""),
+        "city": prof.get("city", "Unknown"),
+        "isp": prof.get("isp", "Unknown"),
+        "traffic_type": prof.get("traffic_type", "human"),
+        "path": (path or "/")[:200],
+        "user_id": prof.get("user_id"),
+        "user_name": prof.get("user_name"),
+        "user_email": prof.get("user_email"),
+        "browser": prof.get("browser"),
+        "os": prof.get("os"),
+        "timestamp": now.isoformat(),
+    }
+    store.cookie_consents.append(event_row)
+    if len(store.cookie_consents) > 500:
+        store.cookie_consents = store.cookie_consents[-500:]
+
+    store.save_state()
+    return {
+        "ok": True,
+        "choice": norm_choice,
+        "visitor_id": visitor_key,
+        "ip": event_row["ip"],
+        "country": event_row["country"],
+        "city": event_row["city"],
+        "isp": event_row["isp"],
+    }
+
+
 def build_admin_traffic_intelligence() -> Dict[str, Any]:
     """
     Aggregate full real-time visitor telemetry, geo/ISP stats, bots, suspicious threats,
@@ -947,6 +1031,15 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
     def _top_list(d: Dict[str, int], limit: int = 8) -> List[Dict[str, Any]]:
         return [{"name": k, "count": v} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:limit]]
 
+    cookie_stats = {"reject": 0, "accept": 0, "accept_all": 0, "pending": 0, "total_responses": 0}
+    for prof in store.visitor_profiles.values():
+        ch = prof.get("cookie_consent")
+        if ch in ("reject", "accept", "accept_all"):
+            cookie_stats[ch] += 1
+            cookie_stats["total_responses"] += 1
+        else:
+            cookie_stats["pending"] += 1
+
     return {
         "summary": {
             "total_tracked_visitors": len(visitors_out),
@@ -960,6 +1053,9 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             "total_visits": int(store.visits.get("total_visits", 0)),
             "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
         },
+        "cookie_stats": cookie_stats,
+        "cookie_consents": list(reversed(store.cookie_consents[-200:])),
+        "cookie_config": get_cookie_config(),
         "visitors": visitors_out[:200],
         "sessions": sessions_out[:120],
         "blocked_ips": list(store.blocked_ips.values()),

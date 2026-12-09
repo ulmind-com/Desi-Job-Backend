@@ -1,8 +1,13 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 from app.core.security import get_optional_user_payload
-from app.services.telemetry_service import record_telemetry_event, validate_and_touch_session
+from app.services.telemetry_service import (
+    get_cookie_config,
+    record_cookie_consent,
+    record_telemetry_event,
+    validate_and_touch_session,
+)
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
@@ -14,6 +19,52 @@ class VisitPayload(BaseModel):
     page_title: Optional[str] = None
     event_type: str = "pageview"     # "pageview" | "heartbeat"
     user_active: bool = True         # false on passive idle heartbeat so 30m timeout still enforces cleanly
+
+
+class CookieConsentPayload(BaseModel):
+    choice: str                      # "reject" | "accept" | "accept_all"
+    visitor_id: Optional[str] = None
+    path: str = "/"
+
+
+@router.get("/cookie-config")
+async def read_public_cookie_config():
+    """Return dynamic admin-controlled cookie consent widget settings."""
+    return get_cookie_config()
+
+
+@router.post("/cookie-consent")
+async def save_cookie_consent(
+    req: CookieConsentPayload,
+    request: Request,
+    response: Response,
+    user_payload: Optional[dict] = Depends(get_optional_user_payload),
+):
+    """
+    Persist visitor's cookie choice (Reject / Accept / Accept All) and trace IP/Country/City/ISP
+    regardless of which button was clicked.
+    """
+    active_user = user_payload
+    if user_payload:
+        ok, _ = validate_and_touch_session(user_payload, touch_activity=True)
+        if not ok:
+            active_user = None
+
+    res = await record_cookie_consent(
+        request=request,
+        choice=req.choice,
+        visitor_id=req.visitor_id,
+        path=req.path or "/",
+        user_payload=active_user,
+    )
+    response.set_cookie(
+        key="desi_cookie_consent",
+        value=res["choice"],
+        max_age=60 * 60 * 24 * 180,
+        samesite="lax",
+        httponly=False,
+    )
+    return res
 
 
 @router.post("/visit")
