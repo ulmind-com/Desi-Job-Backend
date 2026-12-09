@@ -1,12 +1,23 @@
-from pydantic import BaseModel, EmailStr, Field
-from typing import Optional
+from pydantic import BaseModel, EmailStr, Field, field_validator
+from typing import List, Optional
+from app.core.validators import validate_full_name, validate_phone
 
 class RegisterRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=100)
     email: EmailStr
-    phone: Optional[str] = None
+    phone: str = Field(..., min_length=7, max_length=30)
     password: str = Field(..., min_length=6)
     role: str = "job_seeker"  # "job_seeker" or "employer"
+
+    @field_validator("name")
+    @classmethod
+    def check_name(cls, value: str) -> str:
+        return validate_full_name(value)
+
+    @field_validator("phone")
+    @classmethod
+    def check_phone(cls, value: str) -> str:
+        return validate_phone(value)
 
 class LoginRequest(BaseModel):
     email: EmailStr
@@ -24,6 +35,15 @@ class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: dict
+
+class VerifyTokenResponse(BaseModel):
+    access_token: Optional[str] = None
+    token_type: str = "bearer"
+    user: Optional[dict] = None
+    requires_profile_completion: bool = False
+    missing_fields: List[str] = []
+    prefill: Optional[dict] = None
+    message: Optional[str] = None
 
 class AdminChangePasswordRequest(BaseModel):
     current_password: str

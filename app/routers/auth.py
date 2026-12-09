@@ -5,13 +5,20 @@ from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel
 from app.schemas.auth import (
     RegisterRequest, LoginRequest, FirebaseVerifyRequest,
-    TokenResponse, AdminChangePasswordRequest, AdminLoginRequest
+    TokenResponse, VerifyTokenResponse, AdminChangePasswordRequest, AdminLoginRequest
 )
 from app.core.security import (
     get_password_hash, verify_password, create_access_token,
     get_current_user_payload, get_optional_user_payload, require_admin
 )
 from app.core.firebase import verify_firebase_id_token
+from app.core.validators import (
+    is_valid_full_name,
+    is_valid_phone,
+    normalize_full_name,
+    validate_full_name,
+    validate_phone,
+)
 from app.core.config import settings
 from app.services.seed_service import store
 from app.services.email_service import send_welcome_email
@@ -39,7 +46,7 @@ async def register(req: RegisterRequest, request: Request):
         "id": user_id,
         "name": req.name,
         "email": req.email.lower(),
-        "phone": req.phone or "",
+        "phone": req.phone,
         "hashed_password": get_password_hash(req.password),
         "role": req.role if req.role in ["job_seeker", "employer"] else "job_seeker",
         "avatar_url": None,
@@ -108,16 +115,47 @@ async def login(req: LoginRequest, request: Request):
         }
     }
 
-@router.post("/verify", response_model=TokenResponse)
+def _profile_completion_payload(
+    *,
+    email: str,
+    suggested_name: str,
+    avatar_url: Optional[str],
+    role: str,
+    is_new_user: bool,
+    message: str,
+) -> dict:
+    missing_fields = []
+    if not is_valid_full_name(suggested_name):
+        missing_fields.append("name")
+    missing_fields.append("phone")
+    return {
+        "access_token": None,
+        "token_type": "bearer",
+        "user": None,
+        "requires_profile_completion": True,
+        "missing_fields": missing_fields,
+        "prefill": {
+            "name": suggested_name,
+            "email": email,
+            "avatar_url": avatar_url,
+            "role": role,
+            "is_new_user": is_new_user,
+        },
+        "message": message,
+    }
+
+
+@router.post("/verify", response_model=VerifyTokenResponse)
 async def verify_token(req: FirebaseVerifyRequest, request: Request):
     """
-    Verify Firebase token or ID token, auto-provision user if new, and return API access token.
+    Verify Firebase token or ID token, require valid Full Name & Phone Number
+    before auto-provisioning or issuing an API access token, and return token.
     """
     claims = await verify_firebase_id_token(req.id_token)
     email = claims.get("email") if claims else req.email
     if not email:
         raise HTTPException(status_code=400, detail="Unable to retrieve valid email from authentication token")
-        
+
     email = str(email).lower()
     user = None
     for u in store.users.values():
@@ -125,20 +163,82 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             user = u
             break
 
+    if user and not user.get("is_active", True):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your account is suspended. Please contact administrator."
+        )
+
     now = datetime.now(timezone.utc)
-    if not user:
-        # Create user
+    resolved_role = req.role if req.role in ["job_seeker", "employer"] else "job_seeker"
+    fallback_avatar = req.avatar_url or (claims.get("picture") if claims else None)
+
+    if user:
+        existing_name_ok = is_valid_full_name(user.get("name"))
+        existing_phone_ok = is_valid_phone(user.get("phone"))
+        if not (existing_name_ok and existing_phone_ok):
+            if req.phone is None:
+                suggested_name = (
+                    user.get("name")
+                    if existing_name_ok
+                    else normalize_full_name(req.name or (claims.get("name") if claims else ""))
+                )
+                return _profile_completion_payload(
+                    email=email,
+                    suggested_name=suggested_name,
+                    avatar_url=user.get("avatar_url") or fallback_avatar,
+                    role=user.get("role", resolved_role),
+                    is_new_user=False,
+                    message="Full Name and Phone Number are required to continue.",
+                )
+
+            candidate_name = req.name if req.name is not None else (
+                user.get("name") if existing_name_ok else (claims.get("name") if claims else "")
+            )
+            try:
+                validated_name = validate_full_name(candidate_name)
+                validated_phone = validate_phone(req.phone)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+            user["name"] = validated_name
+            user["phone"] = validated_phone
+            if not user.get("avatar_url") and fallback_avatar:
+                user["avatar_url"] = fallback_avatar
+            user["updated_at"] = now
+            store.save_state()
+    else:
+        if req.phone is None:
+            suggested_name = normalize_full_name(req.name or (claims.get("name") if claims else ""))
+            return _profile_completion_payload(
+                email=email,
+                suggested_name=suggested_name,
+                avatar_url=fallback_avatar,
+                role=resolved_role,
+                is_new_user=True,
+                message="Full Name and Phone Number are required to create your account.",
+            )
+
+        candidate_name = req.name if req.name is not None else (
+            claims.get("name") if claims else ""
+        )
+        try:
+            validated_name = validate_full_name(candidate_name)
+            validated_phone = validate_phone(req.phone)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
         user_id = f"user_{uuid.uuid4().hex[:12]}"
         user = {
             "id": user_id,
-            "name": req.name or claims.get("name") or email.split("@")[0],
+            "name": validated_name,
             "email": email,
-            "phone": req.phone or "",
+            "phone": validated_phone,
             "hashed_password": "",
-            "role": req.role if req.role in ["job_seeker", "employer"] else "job_seeker",
-            "avatar_url": req.avatar_url or claims.get("picture"),
+            "role": resolved_role,
+            "avatar_url": fallback_avatar,
             "location": "Not specified",
-            "headline": "Job Seeker",
+            "headline": "Job Seeker" if resolved_role == "job_seeker" else "Hiring Manager",
             "about": "",
             "skills": [],
             "social_links": {},
@@ -156,12 +256,15 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
     return {
         "access_token": token,
         "token_type": "bearer",
+        "requires_profile_completion": False,
+        "missing_fields": [],
         "user": {
             "id": user["id"],
             "name": user["name"],
             "email": user["email"],
             "role": user["role"],
-            "avatar_url": user.get("avatar_url")
+            "avatar_url": user.get("avatar_url"),
+            "phone": user.get("phone"),
         }
     }
 

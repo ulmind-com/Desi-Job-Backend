@@ -1,7 +1,8 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, status
 from app.schemas.user import UserUpdateRequest, UserDashboardStats
 from app.core.security import get_current_user_payload
+from app.core.validators import validate_full_name, validate_phone
 from app.services.seed_service import store
 
 router = APIRouter(prefix="/users", tags=["Users"])
@@ -24,6 +25,17 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
         raise HTTPException(status_code=404, detail="User not found")
 
     update_data = req.model_dump(exclude_unset=True)
+    if "name" in update_data:
+        try:
+            update_data["name"] = validate_full_name(update_data["name"])
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if "phone" in update_data:
+        try:
+            update_data["phone"] = validate_phone(update_data["phone"])
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
     for k, v in update_data.items():
         if v is not None:
             user[k] = v
