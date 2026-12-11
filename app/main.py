@@ -14,7 +14,7 @@ from app.services.seed_service import store
 from app.services.telemetry_service import extract_client_ip, record_telemetry_event
 from app.routers import (
     auth, users, jobs, applications, resumes,
-    categories, admin, notifications, health, content, locations, analytics, billing
+    categories, admin, notifications, health, content, locations, analytics, billing, chat
 )
 
 logging.basicConfig(
@@ -141,6 +141,7 @@ app.include_router(content.router, prefix=api_prefix)
 app.include_router(locations.router, prefix=api_prefix)
 app.include_router(analytics.router, prefix=api_prefix)
 app.include_router(billing.router, prefix=api_prefix)
+app.include_router(chat.router, prefix=api_prefix)
 
 @app.get("/")
 async def root():

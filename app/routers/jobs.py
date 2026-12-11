@@ -194,10 +194,18 @@ async def access_job_details(job_id: str, user: dict = Depends(require_auth)):
             "reason": "quota_exceeded",
             "quota": quota,
         }
+
+    enriched_job = job.copy()
+    employer = store.users.get(job.get("employer_id") or "", {})
+    if not enriched_job.get("contact_phone") and employer.get("phone"):
+        enriched_job["contact_phone"] = employer["phone"]
+    if not enriched_job.get("contact_email") and employer.get("email"):
+        enriched_job["contact_email"] = employer["email"]
+
     return {
         "allowed": True,
         "already_unlocked": already_unlocked,
-        "job": job,
+        "job": enriched_job,
         "quota": quota,
     }
 

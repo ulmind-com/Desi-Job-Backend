@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 STORE_FILE_PATH = Path(__file__).resolve().parents[2] / "data" / "store_state.json"
 
-DATETIME_KEYS = {"created_at", "updated_at", "timestamp", "applied_at"}
+DATETIME_KEYS = {"created_at", "updated_at", "timestamp", "applied_at", "closed_at", "last_message_at"}
 
 
 def _serialize_value(val: Any) -> Any:
@@ -77,6 +77,8 @@ class InMemoryStore:
         self.cookie_consents: List[Dict[str, Any]] = []
         self.cookie_config: Dict[str, Any] = _default_cookie_config()
         self.job_requests: List[Dict[str, Any]] = []
+        self.conversations: Dict[str, Dict[str, Any]] = {}
+        self.chat_messages: Dict[str, List[Dict[str, Any]]] = {}
         self.initialized = False
 
     def export_state(self) -> Dict[str, Any]:
@@ -96,6 +98,8 @@ class InMemoryStore:
             "cookie_consents": self.cookie_consents,
             "cookie_config": self.cookie_config,
             "job_requests": self.job_requests,
+            "conversations": self.conversations,
+            "chat_messages": self.chat_messages,
         })
 
     def import_state(self, raw: Dict[str, Any]) -> bool:
@@ -125,6 +129,8 @@ class InMemoryStore:
             **(raw.get("cookie_config") or {}),
         }
         self.job_requests = _deserialize_value(raw.get("job_requests", []))
+        self.conversations = _deserialize_value(raw.get("conversations", {}))
+        self.chat_messages = _deserialize_value(raw.get("chat_messages", {}))
         return True
 
     def save_state(self) -> None:

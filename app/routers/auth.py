@@ -14,9 +14,12 @@ from app.core.security import (
 from app.core.firebase import verify_firebase_id_token
 from app.core.validators import (
     is_valid_full_name,
+    is_valid_location,
     is_valid_phone,
     normalize_full_name,
+    normalize_location,
     validate_full_name,
+    validate_location,
     validate_phone,
 )
 from app.core.config import settings
@@ -50,7 +53,7 @@ async def register(req: RegisterRequest, request: Request):
         "hashed_password": get_password_hash(req.password),
         "role": req.role if req.role in ["job_seeker", "employer"] else "job_seeker",
         "avatar_url": None,
-        "location": "Not specified",
+        "location": req.location,
         "headline": "Job Seeker" if req.role == "job_seeker" else "Hiring Manager",
         "about": "",
         "skills": [],
@@ -75,7 +78,8 @@ async def register(req: RegisterRequest, request: Request):
             "email": new_user["email"],
             "role": new_user["role"],
             "avatar_url": new_user["avatar_url"],
-            "phone": new_user["phone"]
+            "phone": new_user["phone"],
+            "location": new_user["location"],
         }
     }
 
@@ -111,7 +115,8 @@ async def login(req: LoginRequest, request: Request):
             "email": user["email"],
             "role": user["role"],
             "avatar_url": user.get("avatar_url"),
-            "phone": user.get("phone")
+            "phone": user.get("phone"),
+            "location": user.get("location"),
         }
     }
 
@@ -119,6 +124,7 @@ def _profile_completion_payload(
     *,
     email: str,
     suggested_name: str,
+    suggested_location: str = "",
     avatar_url: Optional[str],
     role: str,
     is_new_user: bool,
@@ -128,6 +134,8 @@ def _profile_completion_payload(
     if not is_valid_full_name(suggested_name):
         missing_fields.append("name")
     missing_fields.append("phone")
+    if is_new_user and not is_valid_location(suggested_location):
+        missing_fields.append("location")
     return {
         "access_token": None,
         "token_type": "bearer",
@@ -136,6 +144,7 @@ def _profile_completion_payload(
         "missing_fields": missing_fields,
         "prefill": {
             "name": suggested_name,
+            "location": suggested_location,
             "email": email,
             "avatar_url": avatar_url,
             "role": role,
@@ -186,6 +195,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                 return _profile_completion_payload(
                     email=email,
                     suggested_name=suggested_name,
+                    suggested_location=normalize_location(req.location or user.get("location") or ""),
                     avatar_url=user.get("avatar_url") or fallback_avatar,
                     role=user.get("role", resolved_role),
                     is_new_user=False,
@@ -203,20 +213,24 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
 
             user["name"] = validated_name
             user["phone"] = validated_phone
+            if req.location is not None and is_valid_location(req.location):
+                user["location"] = validate_location(req.location)
             if not user.get("avatar_url") and fallback_avatar:
                 user["avatar_url"] = fallback_avatar
             user["updated_at"] = now
             store.save_state()
     else:
-        if req.phone is None:
+        if req.phone is None or req.location is None:
             suggested_name = normalize_full_name(req.name or (claims.get("name") if claims else ""))
+            suggested_location = normalize_location(req.location or "") if is_valid_location(req.location) else ""
             return _profile_completion_payload(
                 email=email,
                 suggested_name=suggested_name,
+                suggested_location=suggested_location,
                 avatar_url=fallback_avatar,
                 role=resolved_role,
                 is_new_user=True,
-                message="Full Name and Phone Number are required to create your account.",
+                message="Full Name, Phone Number, and Current Location are required to create your account.",
             )
 
         candidate_name = req.name if req.name is not None else (
@@ -225,6 +239,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
         try:
             validated_name = validate_full_name(candidate_name)
             validated_phone = validate_phone(req.phone)
+            validated_location = validate_location(req.location)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -237,7 +252,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "hashed_password": "",
             "role": resolved_role,
             "avatar_url": fallback_avatar,
-            "location": "Not specified",
+            "location": validated_location,
             "headline": "Job Seeker" if resolved_role == "job_seeker" else "Hiring Manager",
             "about": "",
             "skills": [],
@@ -265,6 +280,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "role": user["role"],
             "avatar_url": user.get("avatar_url"),
             "phone": user.get("phone"),
+            "location": user.get("location"),
         }
     }
 

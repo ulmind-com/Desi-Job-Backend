@@ -39,3 +39,24 @@ def validate_phone(value: Optional[str]) -> str:
     if not is_valid_phone(clean):
         raise ValueError("Please enter a valid Phone Number (10 to 15 digits).")
     return clean
+
+
+def normalize_location(value: Optional[str]) -> str:
+    return " ".join((value or "").split())
+
+
+def is_valid_location(value: Optional[str]) -> bool:
+    clean = normalize_location(value)
+    if len(clean) < 2 or len(clean) > 120:
+        return False
+    if clean.lower() in {"not specified", "n/a", "none", "unknown"}:
+        return False
+    return any(ch.isalpha() for ch in clean)
+
+
+def validate_location(value: Optional[str]) -> str:
+    clean = normalize_location(value)
+    if not is_valid_location(clean):
+        raise ValueError("Current Location (City & State) is required.")
+    return clean
+
