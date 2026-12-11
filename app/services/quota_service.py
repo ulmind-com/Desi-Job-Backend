@@ -121,8 +121,8 @@ def access_job_for_user(
     if not user:
         return False, False, get_quota_status(user_id)
 
-    # Super-admins remain exempt; regular employers & job seekers both follow job browsing quota
-    if user_role in ("admin", "super_admin"):
+    # Super-admins and the employer who posted the job are exempt from quota on that listing
+    if user_role in ("admin", "super_admin") or job.get("employer_id") == user_id:
         return True, True, build_quota_payload(user)
 
     now = datetime.now(timezone.utc)

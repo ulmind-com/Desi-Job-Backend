@@ -634,6 +634,12 @@ async def admin_update_job(
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
+    if update_fields.get("status") == "active":
+        job["closure_reason"] = None
+        job["closed_at"] = None
+    elif update_fields.get("status") in ("expired", "closed") and not job.get("closed_at"):
+        job["closed_at"] = datetime.now(timezone.utc)
+        job.setdefault("closure_reason", update_fields.get("closure_reason") or "closed_without_hire")
     job["updated_at"] = datetime.now(timezone.utc)
 
     store.audit_logs.append({
@@ -937,6 +943,61 @@ async def get_audit_logs(admin: dict = Depends(require_admin)):
     logs = store.audit_logs.copy()
     logs.sort(key=lambda x: _parse_dt(x.get("timestamp")) or now, reverse=True)
     return {"logs": logs, "total": len(logs)}
+
+
+@router.get("/job-requests")
+async def get_admin_job_requests(admin: dict = Depends(require_admin)):
+    """List all employer update requests, job reports, and contact inquiries."""
+    now = datetime.now(timezone.utc)
+    items = []
+    for r in store.job_requests:
+        r_copy = r.copy()
+        job = store.jobs.get(r.get("job_id") or "")
+        if job:
+            r_copy["job_status"] = job.get("status")
+            r_copy["job_title"] = job.get("title") or r_copy.get("job_title")
+            r_copy["company"] = job.get("company") or r_copy.get("company")
+        items.append(r_copy)
+    items.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
+    pending_count = sum(1 for x in items if x.get("status") == "pending")
+    return {"requests": items, "total": len(items), "pending_count": pending_count}
+
+
+@router.patch("/job-requests/{req_id}")
+async def update_admin_job_request(
+    req_id: str,
+    payload: Dict[str, Any] = Body(...),
+    admin: dict = Depends(require_admin),
+):
+    target = next((r for r in store.job_requests if r.get("id") == req_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    new_status = str(payload.get("status") or "resolved").lower()
+    if new_status not in ("pending", "resolved"):
+        raise HTTPException(status_code=400, detail="Status must be 'pending' or 'resolved'")
+
+    now = datetime.now(timezone.utc)
+    target["status"] = new_status
+    if "admin_note" in payload:
+        target["admin_note"] = str(payload.get("admin_note") or "").strip() or None
+    target["updated_at"] = now
+    target["handled_by"] = admin.get("email")
+
+    if new_status == "resolved" and target.get("requester_id"):
+        notif_id = f"notif_{uuid.uuid4().hex[:10]}"
+        store.notifications[notif_id] = {
+            "id": notif_id,
+            "user_id": target["requester_id"],
+            "title": f"Request Updated: {target.get('job_title') or 'Your Inquiry'}",
+            "message": target.get("admin_note") or "The Admin team has reviewed and resolved your job update request.",
+            "type": "job_update_resolved",
+            "is_read": False,
+            "created_at": now,
+        }
+
+    store.save_state()
+    return {"message": f"Request marked as {new_status}", "request": target}
 
 
 @router.get("/seo-health")

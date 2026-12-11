@@ -1,10 +1,75 @@
+import uuid
 from datetime import datetime, timezone
+from typing import Optional
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, EmailStr, Field
 from app.schemas.notification import NotificationOut, NotificationMarkRead
-from app.core.security import require_auth
+from app.core.security import require_auth, get_optional_user_payload
 from app.services.seed_service import store
+from app.services.email_service import trigger_email_background, _simple_html
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
+contact_router = APIRouter(tags=["Contact"])
+
+
+class ContactSubmissionRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    email: EmailStr
+    phone: Optional[str] = None
+    subject: Optional[str] = None
+    message: str = Field(..., min_length=3, max_length=3000)
+    job_id: Optional[str] = None
+
+
+@contact_router.post("/contact")
+async def submit_contact_message(
+    req: ContactSubmissionRequest,
+    user: Optional[dict] = Depends(get_optional_user_payload),
+):
+    """Save contact inquiry or job report / update request into Admin Panel inbox and alert admins."""
+    now = datetime.now(timezone.utc)
+    job = store.jobs.get(req.job_id) if req.job_id else None
+    is_owner = bool(job and user and job.get("employer_id") == user.get("sub"))
+    record = {
+        "id": f"req_{uuid.uuid4().hex[:10]}",
+        "job_id": req.job_id or "",
+        "job_title": job.get("title", "") if job else (req.subject or "General Contact Inquiry"),
+        "company": job.get("company", "") if job else "",
+        "requester_id": user.get("sub") if user else None,
+        "requester_name": req.name.strip(),
+        "requester_email": str(req.email).lower(),
+        "requester_phone": (req.phone or "").strip(),
+        "is_employer_owner": is_owner,
+        "request_type": "update_request" if is_owner else ("report" if req.job_id else "contact"),
+        "subject": (req.subject or "").strip(),
+        "message": req.message.strip(),
+        "status": "pending",
+        "admin_note": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    store.job_requests.append(record)
+
+    admin_emails = [
+        u["email"] for u in store.users.values()
+        if u.get("role") in ("admin", "super_admin") and u.get("email")
+    ]
+    if admin_emails:
+        trigger_email_background(
+            to=list(dict.fromkeys(admin_emails)),
+            subject=f"Desi Jobs Contact / Request: {record['job_title']}",
+            html=_simple_html(
+                f"<p><strong>From:</strong> {record['requester_name']} ({record['requester_email']})</p>"
+                f"<p><strong>Phone:</strong> {record['requester_phone'] or 'N/A'}</p>"
+                f"<p><strong>Related Job ID:</strong> {record['job_id'] or 'N/A'}</p>"
+                f"<p><strong>Subject:</strong> {record['subject'] or 'N/A'}</p>"
+                f"<p><strong>Message:</strong><br/>{record['message']}</p>"
+            ),
+            reply_to=record["requester_email"],
+        )
+
+    store.save_state()
+    return {"message": "Thanks! Your message has been sent to the Desi Jobs Admin team.", "request": record}
 
 @router.get("")
 async def get_my_notifications(user: dict = Depends(require_auth)):

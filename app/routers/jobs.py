@@ -4,12 +4,20 @@ from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
 from pydantic import BaseModel
-from app.schemas.job import JobCreate, JobUpdate, JobOut, JobListResponse
+from app.schemas.job import (
+    JobCreate,
+    JobUpdate,
+    JobOut,
+    JobListResponse,
+    JobExpireRequest,
+    JobUpdateRequestPayload,
+)
 from app.core.security import get_current_user_payload, require_auth
 from app.services.seed_service import store
 from app.services.grok_service import analyze_duplicate_job
 from app.services.semantic_search import expand_query, score_job_semantic
 from app.services.quota_service import access_job_for_user
+from app.services.email_service import trigger_email_background, _simple_html
 from app.routers.locations import resolve_us_state
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -137,6 +145,22 @@ async def get_my_posted_jobs(user: dict = Depends(require_auth)):
     my_jobs.sort(key=lambda x: x.get("created_at"), reverse=True)
     return my_jobs
 
+
+@router.get("/my/requests")
+async def get_my_job_update_requests(user: dict = Depends(require_auth)):
+    """Return update requests submitted by the logged-in employer/user."""
+    user_id = user.get("sub")
+    user_email = str(user.get("email") or "").lower()
+    reqs = [
+        r for r in store.job_requests
+        if r.get("requester_id") == user_id
+        or (user_email and str(r.get("requester_email") or "").lower() == user_email)
+        or (r.get("job_id") and store.jobs.get(r["job_id"], {}).get("employer_id") == user_id)
+    ]
+    reqs.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
+    return {"requests": reqs, "total": len(reqs)}
+
+
 @router.get("/{job_id}", response_model=JobOut)
 async def get_job_details(job_id: str):
     job = store.jobs.get(job_id)
@@ -219,20 +243,155 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-        
+
     user_id = user.get("sub")
     user_role = user.get("role")
-    
-    if job.get("employer_id") != user_id and user_role not in ["admin", "super_admin"]:
+    is_admin = user_role in ["admin", "super_admin"]
+
+    if job.get("employer_id") != user_id and not is_admin:
         raise HTTPException(status_code=403, detail="You do not have permission to modify this job")
 
     update_fields = req.model_dump(exclude_unset=True)
+    if not is_admin:
+        update_fields.pop("moderation_status", None)
+
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
-    job["updated_at"] = datetime.now(timezone.utc)
+
+    if update_fields.get("status") == "active":
+        job["closure_reason"] = None
+        job["closed_at"] = None
+
+    now = datetime.now(timezone.utc)
+    job["updated_at"] = now
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": user.get("email"),
+        "action": "JOB_UPDATED_ADMIN" if is_admin else "JOB_UPDATED_EMPLOYER",
+        "resource_type": "JOB",
+        "resource_id": job_id,
+        "details": f"Updated job details: {job.get('title')} at {job.get('company')}",
+        "timestamp": now,
+    })
     store.save_state()
     return job
+
+
+@router.post("/{job_id}/expire")
+async def expire_or_reopen_job(
+    job_id: str,
+    req: JobExpireRequest,
+    user: dict = Depends(require_auth),
+):
+    """Allow the employer owner or admin to expire a job (hired / without hire) or reopen it."""
+    job = store.jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    user_id = user.get("sub")
+    user_role = user.get("role")
+    is_admin = user_role in ["admin", "super_admin"]
+    if job.get("employer_id") != user_id and not is_admin:
+        raise HTTPException(status_code=403, detail="You do not have permission to change this job status")
+
+    reason = (req.reason or "closed_without_hire").strip().lower()
+    now = datetime.now(timezone.utc)
+
+    if reason == "reopen":
+        job["status"] = "active"
+        job["closure_reason"] = None
+        job["closed_at"] = None
+        action_label = "JOB_REOPENED"
+        detail_msg = f"Reopened job posting: {job.get('title')}"
+    else:
+        normalized_reason = "hired" if reason == "hired" else "closed_without_hire"
+        job["status"] = "expired"
+        job["closure_reason"] = normalized_reason
+        job["closed_at"] = now
+        action_label = "JOB_EXPIRED_HIRED" if normalized_reason == "hired" else "JOB_EXPIRED_CLOSED"
+        detail_msg = f"Marked job as expired ({normalized_reason}): {job.get('title')}"
+
+    job["updated_at"] = now
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": user.get("email"),
+        "action": action_label,
+        "resource_type": "JOB",
+        "resource_id": job_id,
+        "details": detail_msg,
+        "timestamp": now,
+    })
+    store.save_state()
+    return {"message": detail_msg, "job": job}
+
+
+@router.post("/{job_id}/request-update")
+async def request_job_update_from_admin(
+    job_id: str,
+    req: JobUpdateRequestPayload,
+    user: dict = Depends(require_auth),
+):
+    """Allow an employer or user to inform Admin to update or review job details."""
+    job = store.jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    user_id = user.get("sub")
+    user_obj = store.users.get(user_id, {})
+    is_owner = job.get("employer_id") == user_id
+    now = datetime.now(timezone.utc)
+    req_id = f"req_{uuid.uuid4().hex[:10]}"
+
+    record = {
+        "id": req_id,
+        "job_id": job_id,
+        "job_title": job.get("title", ""),
+        "company": job.get("company", ""),
+        "requester_id": user_id,
+        "requester_name": user_obj.get("name") or user.get("name") or "Employer",
+        "requester_email": user_obj.get("email") or user.get("email") or "",
+        "is_employer_owner": is_owner,
+        "request_type": req.request_type if req.request_type in ("update_request", "report") else "update_request",
+        "message": req.message.strip(),
+        "status": "pending",
+        "admin_note": None,
+        "created_at": now,
+        "updated_at": now,
+    }
+    store.job_requests.append(record)
+
+    # Notify admin accounts (in-app + background email)
+    admin_emails = []
+    for u in store.users.values():
+        if u.get("role") in ("admin", "super_admin") and u.get("email"):
+            admin_emails.append(u["email"])
+            notif_id = f"notif_{uuid.uuid4().hex[:10]}"
+            store.notifications[notif_id] = {
+                "id": notif_id,
+                "user_id": u["id"],
+                "title": f"Job Update Request: {job.get('title', job_id)}",
+                "message": f"{record['requester_name']} requested an update for {job.get('title')}: {record['message'][:160]}",
+                "type": "job_update_request",
+                "is_read": False,
+                "created_at": now,
+            }
+
+    if admin_emails:
+        trigger_email_background(
+            to=list(dict.fromkeys(admin_emails)),
+            subject=f"Desi Jobs Admin Alert: Update Request for {job.get('title', job_id)}",
+            html=_simple_html(
+                f"<p><strong>Job:</strong> {job.get('title', '')} ({job_id})</p>"
+                f"<p><strong>Requested By:</strong> {record['requester_name']} ({record['requester_email']})</p>"
+                f"<p><strong>Message:</strong><br/>{record['message']}</p>"
+                "<p>Open the Admin Panel &rarr; Jobs &rarr; Update Requests tab to edit the listing or mark resolved.</p>"
+            ),
+            reply_to=record["requester_email"] or None,
+        )
+
+    store.save_state()
+    return {"message": "Your update request has been sent to the Admin team.", "request": record}
 
 @router.delete("/{job_id}")
 async def delete_job(job_id: str, user: dict = Depends(require_auth)):

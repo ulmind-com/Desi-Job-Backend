@@ -53,6 +53,7 @@ class JobUpdate(BaseModel):
     benefits: Optional[List[str]] = None
     skills: Optional[List[str]] = None
     location: Optional[str] = None
+    city: Optional[str] = None
     work_mode: Optional[str] = None
     employment_type: Optional[str] = None
     min_salary: Optional[float] = None
@@ -61,8 +62,19 @@ class JobUpdate(BaseModel):
     salary_period: Optional[str] = None
     openings: Optional[int] = None
     experience_level: Optional[str] = None
+    contact_email: Optional[str] = None
+    contact_phone: Optional[str] = None
     status: Optional[str] = None
+    closure_reason: Optional[str] = None
+    closed_at: Optional[datetime] = None
     moderation_status: Optional[str] = None
+
+class JobExpireRequest(BaseModel):
+    reason: str = "closed_without_hire"  # "hired", "closed_without_hire", "reopen"
+
+class JobUpdateRequestPayload(BaseModel):
+    message: str = Field(..., min_length=3, max_length=2000)
+    request_type: str = "update_request"  # "update_request" | "report"
 
 class JobModerationUpdate(BaseModel):
     moderation_status: str  # "approved", "rejected", "pending"
@@ -72,7 +84,9 @@ class JobOut(JobBase):
     id: str
     employer_id: str
     employer_name: Optional[str] = None
-    status: str = "active"  # "active", "paused", "closed"
+    status: str = "active"  # "active", "paused", "closed", "expired"
+    closure_reason: Optional[str] = None
+    closed_at: Optional[datetime] = None
     moderation_status: str = "approved"  # "approved", "pending", "rejected"
     rejection_reason: Optional[str] = None
     applications_count: int = 0

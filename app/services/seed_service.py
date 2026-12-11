@@ -76,6 +76,7 @@ class InMemoryStore:
         self.blocked_ips: Dict[str, Dict[str, Any]] = {}
         self.cookie_consents: List[Dict[str, Any]] = []
         self.cookie_config: Dict[str, Any] = _default_cookie_config()
+        self.job_requests: List[Dict[str, Any]] = []
         self.initialized = False
 
     def export_state(self) -> Dict[str, Any]:
@@ -94,6 +95,7 @@ class InMemoryStore:
             "blocked_ips": self.blocked_ips,
             "cookie_consents": self.cookie_consents,
             "cookie_config": self.cookie_config,
+            "job_requests": self.job_requests,
         })
 
     def import_state(self, raw: Dict[str, Any]) -> bool:
@@ -122,6 +124,7 @@ class InMemoryStore:
             **_default_cookie_config(),
             **(raw.get("cookie_config") or {}),
         }
+        self.job_requests = _deserialize_value(raw.get("job_requests", []))
         return True
 
     def save_state(self) -> None:
