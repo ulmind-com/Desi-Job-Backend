@@ -1,12 +1,12 @@
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from app.core.security import decode_access_token, require_auth
+from app.core.security import decode_access_token, require_admin, require_auth
 from app.services.email_service import _simple_html, trigger_email_background
 from app.services.quota_service import access_job_for_user
 from app.services.seed_service import store
@@ -27,6 +27,7 @@ class SendMessageRequest(BaseModel):
 class ChatConnectionManager:
     def __init__(self) -> None:
         self.active: Dict[str, Set[WebSocket]] = {}
+        self.admin_monitors: Set[WebSocket] = set()
 
     async def connect(self, user_id: str, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -39,6 +40,13 @@ class ChatConnectionManager:
         conns.discard(websocket)
         if not conns:
             self.active.pop(user_id, None)
+
+    async def connect_admin(self, websocket: WebSocket) -> None:
+        await websocket.accept()
+        self.admin_monitors.add(websocket)
+
+    def disconnect_admin(self, websocket: WebSocket) -> None:
+        self.admin_monitors.discard(websocket)
 
     def has_active_connection(self, user_id: str) -> bool:
         return bool(self.active.get(user_id))
@@ -57,8 +65,76 @@ class ChatConnectionManager:
         for ws in dead:
             self.disconnect(user_id, ws)
 
+    async def broadcast_to_admins(self, payload: Dict[str, Any]) -> None:
+        conns = list(self.admin_monitors)
+        if not conns:
+            return
+        dead: List[WebSocket] = []
+        raw = json.dumps(payload, default=str)
+        for ws in conns:
+            try:
+                await ws.send_text(raw)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.disconnect_admin(ws)
+
 
 manager = ChatConnectionManager()
+
+
+def _serialize_participant(uid: str, job: Optional[Dict[str, Any]], unread_map: Dict[str, Any]) -> Dict[str, Any]:
+    u = store.users.get(uid, {})
+    call_phone = (
+        (job.get("contact_phone") if job else None)
+        if job and job.get("employer_id") == uid
+        else None
+    ) or u.get("phone") or ""
+    return {
+        "id": uid,
+        "name": u.get("name") or "User",
+        "email": u.get("email") or "",
+        "role": u.get("role") or "job_seeker",
+        "avatar_url": u.get("avatar_url"),
+        "location": u.get("location") or "",
+        "phone": call_phone,
+        "online": manager.has_active_connection(uid),
+        "unread_count": int(unread_map.get(uid, 0)),
+    }
+
+
+def _serialize_admin_conversation(conv: Dict[str, Any]) -> Dict[str, Any]:
+    participants = conv.get("participants") or []
+    job = store.jobs.get(conv.get("job_id") or "")
+    unread_map = conv.get("unread") or {}
+    serialized_participants = [
+        _serialize_participant(str(pid), job, unread_map) for pid in participants
+    ]
+    # Order candidate first, employer second when both are present
+    serialized_participants.sort(key=lambda p: 1 if p.get("role") == "employer" else 0)
+    msgs = store.chat_messages.get(conv["id"], [])
+    return {
+        "id": conv["id"],
+        "job_id": conv.get("job_id"),
+        "job_title": (job.get("title") if job else None) or conv.get("job_title") or "Direct Chat",
+        "company": (job.get("company") if job else None) or (job.get("company_name") if job else None) or conv.get("company") or "",
+        "job_location": (job.get("location") if job else None) or "",
+        "participants": serialized_participants,
+        "message_count": len(msgs),
+        "last_message": conv.get("last_message") or "",
+        "last_message_at": conv.get("last_message_at") or conv.get("created_at"),
+        "created_at": conv.get("created_at"),
+    }
+
+
+def _enrich_message_for_admin(msg: Dict[str, Any]) -> Dict[str, Any]:
+    sender = store.users.get(msg.get("sender_id") or "", {})
+    return {
+        **msg,
+        "sender_role": msg.get("sender_role") or sender.get("role") or "job_seeker",
+        "sender_location": sender.get("location") or "",
+        "sender_email": sender.get("email") or "",
+    }
 
 
 def _serialize_conversation(conv: Dict[str, Any], viewer_id: str) -> Dict[str, Any]:
@@ -77,7 +153,7 @@ def _serialize_conversation(conv: Dict[str, Any], viewer_id: str) -> Dict[str, A
         "id": conv["id"],
         "job_id": conv.get("job_id"),
         "job_title": (job.get("title") if job else None) or conv.get("job_title") or "Direct Chat",
-        "company": (job.get("company") if job else None) or conv.get("company") or "",
+        "company": (job.get("company") if job else None) or (job.get("company_name") if job else None) or conv.get("company") or "",
         "other_user": {
             "id": other_id,
             "name": other_user.get("name") or "User",
@@ -212,6 +288,13 @@ async def start_or_get_conversation(
     store.chat_messages[conv_id] = []
     store.save_state()
 
+    await manager.broadcast_to_admins(
+        {
+            "type": "admin_chat_created",
+            "conversation": _serialize_admin_conversation(conv),
+        }
+    )
+
     return {
         "conversation": _serialize_conversation(conv, user_id),
         "messages": [],
@@ -282,6 +365,7 @@ async def send_chat_message(
         "conversation_id": conv_id,
         "sender_id": user_id,
         "sender_name": sender_user.get("name") or user.get("name") or "User",
+        "sender_role": sender_user.get("role") or user.get("role") or "job_seeker",
         "text": text,
         "created_at": now.isoformat(),
     }
@@ -322,4 +406,183 @@ async def send_chat_message(
                     ),
                 )
 
+    await manager.broadcast_to_admins(
+        {
+            "type": "admin_chat_message",
+            "conversation_id": conv_id,
+            "conversation": _serialize_admin_conversation(conv),
+            "message": _enrich_message_for_admin(msg),
+        }
+    )
+
     return {"message": msg, "conversation": _serialize_conversation(conv, user_id)}
+
+
+# ── Super Admin Live Chat Monitoring ──────────────────────────────────────────
+
+
+@router.websocket("/admin/ws")
+async def admin_chat_websocket(websocket: WebSocket, token: Optional[str] = Query(default=None)):
+    payload = decode_access_token(token) if token else None
+    user_id = payload.get("sub") if payload else None
+    role = str((payload or {}).get("role") or "")
+    if not user_id or role not in ("admin", "super_admin"):
+        await websocket.close(code=4403)
+        return
+
+    await manager.connect_admin(websocket)
+    try:
+        await websocket.send_text(json.dumps({"type": "admin_connected", "admin_id": user_id}))
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                data = json.loads(raw)
+            except Exception:
+                continue
+            if data.get("type") == "ping":
+                await websocket.send_text(json.dumps({"type": "pong"}))
+    except WebSocketDisconnect:
+        manager.disconnect_admin(websocket)
+    except Exception:
+        manager.disconnect_admin(websocket)
+
+
+@router.get("/admin/conversations")
+async def admin_list_all_conversations(
+    search: str = "",
+    limit: int = 200,
+    admin: dict = Depends(require_admin),
+):
+    all_convs = sorted(
+        store.conversations.values(),
+        key=lambda c: str(c.get("last_message_at") or c.get("created_at") or ""),
+        reverse=True,
+    )
+    serialized = [_serialize_admin_conversation(c) for c in all_convs]
+
+    q = (search or "").strip().lower()
+    if q:
+        filtered = []
+        for item in serialized:
+            haystack_parts = [
+                item.get("job_title") or "",
+                item.get("company") or "",
+                item.get("last_message") or "",
+                item.get("job_location") or "",
+            ]
+            for p in item.get("participants") or []:
+                haystack_parts.extend([
+                    p.get("name") or "",
+                    p.get("email") or "",
+                    p.get("phone") or "",
+                    p.get("location") or "",
+                ])
+            if q in " ".join(haystack_parts).lower():
+                filtered.append(item)
+        serialized = filtered
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
+    active_24h = 0
+    for c in all_convs:
+        ts = c.get("last_message_at") or c.get("created_at")
+        if isinstance(ts, str):
+            try:
+                ts_dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            except Exception:
+                ts_dt = None
+        else:
+            ts_dt = ts
+        if ts_dt and ts_dt.tzinfo is None:
+            ts_dt = ts_dt.replace(tzinfo=timezone.utc)
+        if ts_dt and ts_dt >= cutoff:
+            active_24h += 1
+
+    total_messages = sum(len(msgs) for msgs in store.chat_messages.values())
+    online_user_ids = [uid for uid in manager.active.keys()]
+
+    return {
+        "conversations": serialized[: max(1, min(limit, 500))],
+        "summary": {
+            "total_conversations": len(all_convs),
+            "total_messages": total_messages,
+            "active_24h": active_24h,
+            "online_users_count": len(online_user_ids),
+        },
+    }
+
+
+@router.get("/admin/conversations/{conv_id}/messages")
+async def admin_get_conversation_messages(
+    conv_id: str,
+    admin: dict = Depends(require_admin),
+):
+    conv = store.conversations.get(conv_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    msgs = [_enrich_message_for_admin(m) for m in store.chat_messages.get(conv_id, [])]
+    return {
+        "conversation": _serialize_admin_conversation(conv),
+        "messages": msgs,
+    }
+
+
+@router.post("/admin/conversations/{conv_id}/messages")
+async def admin_send_intervention_message(
+    conv_id: str,
+    req: SendMessageRequest,
+    admin: dict = Depends(require_admin),
+):
+    conv = store.conversations.get(conv_id)
+    if not conv:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+
+    admin_id = str(admin.get("sub") or "admin")
+    admin_user = store.users.get(admin_id, {})
+    now = datetime.now(timezone.utc)
+
+    msg = {
+        "id": f"msg_{uuid.uuid4().hex[:12]}",
+        "conversation_id": conv_id,
+        "sender_id": admin_id,
+        "sender_name": f"{admin_user.get('name') or 'Desi Jobs Admin'} (Admin)",
+        "sender_role": "admin",
+        "is_admin": True,
+        "text": text,
+        "created_at": now.isoformat(),
+    }
+    store.chat_messages.setdefault(conv_id, []).append(msg)
+    conv["last_message"] = text[:160]
+    conv["last_message_at"] = now
+
+    participants = conv.get("participants") or []
+    unread = conv.setdefault("unread", {})
+    for pid in participants:
+        unread[pid] = int(unread.get(pid, 0)) + 1
+
+    store.save_state()
+
+    for pid in participants:
+        await manager.send_to_user(
+            pid,
+            {"type": "chat_message", "conversation_id": conv_id, "message": msg},
+        )
+
+    enriched = _enrich_message_for_admin(msg)
+    await manager.broadcast_to_admins(
+        {
+            "type": "admin_chat_message",
+            "conversation_id": conv_id,
+            "conversation": _serialize_admin_conversation(conv),
+            "message": enriched,
+        }
+    )
+
+    return {
+        "conversation": _serialize_admin_conversation(conv),
+        "message": enriched,
+    }
