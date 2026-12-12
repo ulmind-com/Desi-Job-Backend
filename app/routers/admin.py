@@ -280,24 +280,52 @@ async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
 
 
 @router.get("/visitors")
-async def get_admin_visitors(admin: dict = Depends(require_admin)):
-    """Real website visitor analytics tracked from the public frontend."""
+async def get_admin_visitors(
+    days: int = 30,
+    admin: dict = Depends(require_admin),
+):
+    """Real website visitor analytics tracked from the public frontend (zero hardcoding)."""
     now = datetime.now(timezone.utc)
     today_key = now.strftime("%Y-%m-%d")
     visits_data = store.visits or {}
     daily_map = visits_data.get("daily", {})
     today_entry = daily_map.get(today_key, {})
 
+    window_days = max(1, min(int(days or 30), 365))
     daily = []
-    for offset in range(13, -1, -1):
+    period_visits = 0
+    period_unique_ids = set()
+
+    for offset in range(window_days - 1, -1, -1):
         day_dt = now - timedelta(days=offset)
         day_str = day_dt.strftime("%Y-%m-%d")
         entry = daily_map.get(day_str, {})
+        day_visits = int(entry.get("visits", 0))
+        day_uids = list(entry.get("unique_ids", []))
+        period_visits += day_visits
+        period_unique_ids.update(day_uids)
         daily.append({
             "date": day_str,
             "label": day_dt.strftime("%b %d"),
+            "visits": day_visits,
+            "unique_visitors": len(day_uids),
+            "is_today": day_str == today_key,
+        })
+
+    # Complete historical daily breakdown across every recorded date (newest first)
+    recorded_daily = []
+    for day_str in sorted(daily_map.keys(), reverse=True):
+        entry = daily_map.get(day_str, {})
+        try:
+            label = datetime.strptime(day_str, "%Y-%m-%d").strftime("%b %d, %Y")
+        except Exception:
+            label = day_str
+        recorded_daily.append({
+            "date": day_str,
+            "label": label,
             "visits": int(entry.get("visits", 0)),
             "unique_visitors": len(entry.get("unique_ids", [])),
+            "is_today": day_str == today_key,
         })
 
     recent = list(reversed(visits_data.get("recent", [])[-50:]))
@@ -306,7 +334,14 @@ async def get_admin_visitors(admin: dict = Depends(require_admin)):
         "unique_visitors": len(visits_data.get("unique_visitor_ids", [])),
         "visits_today": int(today_entry.get("visits", 0)),
         "unique_visitors_today": len(today_entry.get("unique_ids", [])),
+        "days": window_days,
+        "period_totals": {
+            "days": window_days,
+            "visits": period_visits,
+            "unique_visitors": len(period_unique_ids),
+        },
         "daily": daily,
+        "recorded_daily": recorded_daily,
         "recent": recent,
     }
 
