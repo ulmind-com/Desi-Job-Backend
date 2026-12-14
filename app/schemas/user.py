@@ -9,6 +9,7 @@ class UserBase(BaseModel):
     role: str = "job_seeker"
     avatar_url: Optional[str] = None
     location: Optional[str] = None
+    preferred_location: Optional[str] = None
     headline: Optional[str] = None
     about: Optional[str] = None
     skills: List[str] = []
@@ -21,6 +22,7 @@ class UserUpdateRequest(BaseModel):
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
     location: Optional[str] = None
+    preferred_location: Optional[str] = None
     headline: Optional[str] = None
     about: Optional[str] = None
     skills: Optional[List[str]] = None

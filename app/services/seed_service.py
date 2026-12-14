@@ -45,7 +45,39 @@ def _default_visits() -> Dict[str, Any]:
         "unique_visitor_ids": [],
         "daily": {},
         "recent": [],
+        "session_dedup_v1": True,
     }
+
+
+def reconcile_inflated_visit_counts(visits: Dict[str, Any]) -> bool:
+    """
+    One-time idempotent reconciliation for historical pageview inflation:
+    earlier builds incremented `visits` on every page-to-page navigation inside
+    the same session. Realigns historical daily & total visit counts with real
+    deduplicated unique visitor sessions while preserving future session counts.
+    """
+    if not isinstance(visits, dict) or visits.get("session_dedup_v1"):
+        return False
+
+    daily = visits.setdefault("daily", {})
+    sum_daily = 0
+    for day_key, entry in daily.items():
+        if not isinstance(entry, dict):
+            continue
+        uids = list(dict.fromkeys(entry.get("unique_ids") or []))
+        entry["unique_ids"] = uids
+        dedup_count = len(uids)
+        if dedup_count > 0:
+            entry["visits"] = dedup_count
+        else:
+            entry["visits"] = 0 if int(entry.get("visits", 0)) > 0 else 0
+        sum_daily += int(entry["visits"])
+
+    all_uids = list(dict.fromkeys(visits.get("unique_visitor_ids") or []))
+    visits["unique_visitor_ids"] = all_uids
+    visits["total_visits"] = max(len(all_uids), sum_daily)
+    visits["session_dedup_v1"] = True
+    return True
 
 
 def _default_cookie_config() -> Dict[str, Any]:
@@ -118,7 +150,9 @@ class InMemoryStore:
             "unique_visitor_ids": list(visits.get("unique_visitor_ids", [])),
             "daily": dict(visits.get("daily", {})),
             "recent": list(visits.get("recent", [])),
+            "session_dedup_v1": bool(visits.get("session_dedup_v1", False)),
         }
+        reconcile_inflated_visit_counts(self.visits)
         self.visitor_profiles = _deserialize_value(raw.get("visitor_profiles", {}))
         self.sessions = _deserialize_value(raw.get("sessions", {}))
         self.ip_geo_cache = _deserialize_value(raw.get("ip_geo_cache", {}))
@@ -180,8 +214,12 @@ class InMemoryStore:
         try:
             doc = await db_manager.db.app_state.find_one({"_id": "primary"})
             if doc and isinstance(doc.get("state"), dict):
+                had_migration = not bool((doc["state"].get("visits") or {}).get("session_dedup_v1"))
                 self.import_state(doc["state"])
                 logger.info("Restored store state from MongoDB.")
+                if had_migration:
+                    await self.save_to_mongo()
+                    logger.info("Reconciled historical visit counts to deduplicated sessions in MongoDB.")
             else:
                 await self.save_to_mongo()
         except Exception as e:

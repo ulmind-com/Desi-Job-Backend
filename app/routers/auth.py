@@ -44,6 +44,16 @@ async def register(req: RegisterRequest, request: Request):
             )
             
     now = datetime.now(timezone.utc)
+    resolved_role = req.role if req.role in ["job_seeker", "employer"] else "job_seeker"
+    preferred_location: Optional[str] = req.preferred_location
+    if resolved_role == "job_seeker":
+        if not is_valid_location(preferred_location):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Required Work Location is mandatory for candidates.",
+            )
+        preferred_location = validate_location(preferred_location)
+
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     new_user = {
         "id": user_id,
@@ -51,10 +61,11 @@ async def register(req: RegisterRequest, request: Request):
         "email": req.email.lower(),
         "phone": req.phone,
         "hashed_password": get_password_hash(req.password),
-        "role": req.role if req.role in ["job_seeker", "employer"] else "job_seeker",
+        "role": resolved_role,
         "avatar_url": None,
         "location": req.location,
-        "headline": "Job Seeker" if req.role == "job_seeker" else "Hiring Manager",
+        "preferred_location": preferred_location,
+        "headline": "Job Seeker" if resolved_role == "job_seeker" else "Hiring Manager",
         "about": "",
         "skills": [],
         "social_links": {},
@@ -80,6 +91,7 @@ async def register(req: RegisterRequest, request: Request):
             "avatar_url": new_user["avatar_url"],
             "phone": new_user["phone"],
             "location": new_user["location"],
+            "preferred_location": new_user.get("preferred_location"),
         }
     }
 
@@ -117,6 +129,7 @@ async def login(req: LoginRequest, request: Request):
             "avatar_url": user.get("avatar_url"),
             "phone": user.get("phone"),
             "location": user.get("location"),
+            "preferred_location": user.get("preferred_location"),
         }
     }
 
@@ -125,6 +138,7 @@ def _profile_completion_payload(
     email: str,
     suggested_name: str,
     suggested_location: str = "",
+    suggested_preferred_location: str = "",
     avatar_url: Optional[str],
     role: str,
     is_new_user: bool,
@@ -136,6 +150,8 @@ def _profile_completion_payload(
     missing_fields.append("phone")
     if is_new_user and not is_valid_location(suggested_location):
         missing_fields.append("location")
+    if is_new_user and role == "job_seeker" and not is_valid_location(suggested_preferred_location):
+        missing_fields.append("preferred_location")
     return {
         "access_token": None,
         "token_type": "bearer",
@@ -145,6 +161,7 @@ def _profile_completion_payload(
         "prefill": {
             "name": suggested_name,
             "location": suggested_location,
+            "preferred_location": suggested_preferred_location,
             "email": email,
             "avatar_url": avatar_url,
             "role": role,
@@ -196,6 +213,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                     email=email,
                     suggested_name=suggested_name,
                     suggested_location=normalize_location(req.location or user.get("location") or ""),
+                    suggested_preferred_location=normalize_location(req.preferred_location or user.get("preferred_location") or ""),
                     avatar_url=user.get("avatar_url") or fallback_avatar,
                     role=user.get("role", resolved_role),
                     is_new_user=False,
@@ -215,22 +233,31 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             user["phone"] = validated_phone
             if req.location is not None and is_valid_location(req.location):
                 user["location"] = validate_location(req.location)
+            if req.preferred_location is not None and is_valid_location(req.preferred_location):
+                user["preferred_location"] = validate_location(req.preferred_location)
             if not user.get("avatar_url") and fallback_avatar:
                 user["avatar_url"] = fallback_avatar
             user["updated_at"] = now
             store.save_state()
     else:
-        if req.phone is None or req.location is None:
+        needs_preferred = resolved_role == "job_seeker" and not is_valid_location(req.preferred_location)
+        if req.phone is None or req.location is None or needs_preferred:
             suggested_name = normalize_full_name(req.name or (claims.get("name") if claims else ""))
             suggested_location = normalize_location(req.location or "") if is_valid_location(req.location) else ""
+            suggested_pref = normalize_location(req.preferred_location or "") if is_valid_location(req.preferred_location) else ""
             return _profile_completion_payload(
                 email=email,
                 suggested_name=suggested_name,
                 suggested_location=suggested_location,
+                suggested_preferred_location=suggested_pref,
                 avatar_url=fallback_avatar,
                 role=resolved_role,
                 is_new_user=True,
-                message="Full Name, Phone Number, and Current Location are required to create your account.",
+                message=(
+                    "Full Name, Phone Number, Current Location, and Required Work Location are required to create your account."
+                    if resolved_role == "job_seeker"
+                    else "Full Name, Phone Number, and Current Location are required to create your account."
+                ),
             )
 
         candidate_name = req.name if req.name is not None else (
@@ -240,6 +267,11 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             validated_name = validate_full_name(candidate_name)
             validated_phone = validate_phone(req.phone)
             validated_location = validate_location(req.location)
+            validated_preferred_location = (
+                validate_location(req.preferred_location)
+                if resolved_role == "job_seeker" or is_valid_location(req.preferred_location)
+                else None
+            )
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
@@ -253,6 +285,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "role": resolved_role,
             "avatar_url": fallback_avatar,
             "location": validated_location,
+            "preferred_location": validated_preferred_location,
             "headline": "Job Seeker" if resolved_role == "job_seeker" else "Hiring Manager",
             "about": "",
             "skills": [],
@@ -281,6 +314,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "avatar_url": user.get("avatar_url"),
             "phone": user.get("phone"),
             "location": user.get("location"),
+            "preferred_location": user.get("preferred_location"),
         }
     }
 

@@ -20,11 +20,13 @@ logger = logging.getLogger(__name__)
 _IP_REQUEST_TIMES: Dict[str, Deque[float]] = defaultdict(deque)
 _IP_FAILED_AUTHS: Dict[str, Deque[float]] = defaultdict(deque)
 _IP_DISTINCT_USERS: Dict[str, Dict[str, float]] = defaultdict(dict)
+_SESSION_VISIT_TRACKER: Dict[str, float] = {}
 _GEO_INFLIGHT: set[str] = set()
 _LAST_PERSIST_TS: float = 0.0
 
 MAX_VISITOR_PROFILES = 600
 MAX_SESSIONS = 800
+VISIT_SESSION_GAP_SECONDS = 1800  # 30 minutes = 1 visit session (page-to-page browsing does not inflate count)
 LIVE_WINDOW_SECONDS = 300       # 5 minutes = Live traffic
 RECENT_ACTIVE_SECONDS = 60      # < 1 minute = Active right now
 GEO_CACHE_TTL_HOURS = 24
@@ -807,19 +809,41 @@ async def record_telemetry_event(
         else:
             trail[-1]["timestamp"] = now.isoformat()
 
-        # Also update aggregate daily/recent counters cleanly when source == frontend or pageview
+        # Session-deduplicated visit counting (same visitor/user/IP within 30m in a day counts once; page-to-page browsing does NOT re-increment)
         if source == "frontend":
             today_key = now.strftime("%Y-%m-%d")
-            visits = store.visits
-            visits["total_visits"] = int(visits.get("total_visits", 0)) + 1
-            if visitor_key not in visits["unique_visitor_ids"]:
-                visits["unique_visitor_ids"].append(visitor_key)
+            now_ts = time.time()
+            if len(_SESSION_VISIT_TRACKER) > 5000:
+                cutoff_ts = now_ts - VISIT_SESSION_GAP_SECONDS
+                for k_old in [k for k, ts_old in _SESSION_VISIT_TRACKER.items() if ts_old < cutoff_ts]:
+                    _SESSION_VISIT_TRACKER.pop(k_old, None)
 
+            dedup_keys = [
+                f"vis:{today_key}:{visitor_key}",
+                f"ip:{today_key}:{ip}|{ua[:40]}",
+            ]
+            if user_obj and user_obj.get("id"):
+                dedup_keys.append(f"uid:{today_key}:{user_obj['id']}")
+
+            already_counted_in_session = any(
+                (now_ts - _SESSION_VISIT_TRACKER.get(dk, 0.0)) < VISIT_SESSION_GAP_SECONDS
+                for dk in dedup_keys
+            )
+
+            visits = store.visits
             daily = visits.setdefault("daily", {})
             day_entry = daily.setdefault(today_key, {"visits": 0, "unique_ids": []})
-            day_entry["visits"] = int(day_entry.get("visits", 0)) + 1
+
+            if visitor_key not in visits["unique_visitor_ids"]:
+                visits["unique_visitor_ids"].append(visitor_key)
             if visitor_key not in day_entry["unique_ids"]:
                 day_entry["unique_ids"].append(visitor_key)
+
+            if not already_counted_in_session:
+                visits["total_visits"] = int(visits.get("total_visits", 0)) + 1
+                day_entry["visits"] = int(day_entry.get("visits", 0)) + 1
+                for dk in dedup_keys:
+                    _SESSION_VISIT_TRACKER[dk] = now_ts
 
             recent = visits.setdefault("recent", [])
             recent.append({
