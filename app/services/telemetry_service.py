@@ -995,8 +995,10 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             if p:
                 page_counts[p] += 1
 
+        slim_trail = (prof.get("visited_pages") or [])[-10:]
         visitors_out.append({
             **prof,
+            "visited_pages": slim_trail,
             "is_live": is_live,
             "seconds_since_last_seen": seconds_ago,
             "presence_status": status,
@@ -1054,10 +1056,10 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
         },
         "cookie_stats": cookie_stats,
-        "cookie_consents": list(reversed(store.cookie_consents[-200:])),
+        "cookie_consents": list(reversed(store.cookie_consents[-100:])),
         "cookie_config": get_cookie_config(),
-        "visitors": visitors_out[:200],
-        "sessions": sessions_out[:120],
+        "visitors": visitors_out[:100],
+        "sessions": sessions_out[:80],
         "blocked_ips": list(store.blocked_ips.values()),
         "top_countries": _top_list(country_counts),
         "top_cities": _top_list(city_counts),

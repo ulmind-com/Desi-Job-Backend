@@ -3,6 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -51,6 +52,9 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
+# GZip compression (~80% egress bandwidth savings on JSON & HTML responses)
+app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
+
 # CORS
 app.add_middleware(
     CORSMiddleware,
@@ -96,6 +100,17 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         )
 
     response = await call_next(request)
+
+    # Edge / browser caching for public read-only endpoints so Cloudflare absorbs repeat bot & SSR hits
+    if method == "GET" and response.status_code == 200 and not auth_hdr and "cache-control" not in response.headers:
+        if path.startswith("/api/v1/locations"):
+            response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=86400"
+        elif path.startswith(("/api/v1/categories", "/api/v1/content")):
+            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+        elif path == "/api/v1/analytics/cookie-config":
+            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
+        elif path.startswith("/api/v1/jobs") and not path.startswith("/api/v1/jobs/my"):
+            response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120, stale-while-revalidate=300"
 
     # Record direct API/bot/scraper/probe traffic (frontend JS visits already record via /analytics/visit; skip benign admin polling)
     if not path.startswith("/api/v1/analytics/visit") and (
