@@ -809,41 +809,65 @@ async def record_telemetry_event(
         else:
             trail[-1]["timestamp"] = now.isoformat()
 
-        # Session-deduplicated visit counting (same visitor/user/IP within 30m in a day counts once; page-to-page browsing does NOT re-increment)
+        # Persistent daily + all-time canonical visitor deduplication:
+        # Same visitor (by localStorage visitor_id, logged-in user_id, OR same public IP) opening
+        # multiple tabs, incognito tabs, navigating pages, or returning after server restart is NOT recounted!
         if source == "frontend":
             today_key = now.strftime("%Y-%m-%d")
-            now_ts = time.time()
-            if len(_SESSION_VISIT_TRACKER) > 5000:
-                cutoff_ts = now_ts - VISIT_SESSION_GAP_SECONDS
-                for k_old in [k for k, ts_old in _SESSION_VISIT_TRACKER.items() if ts_old < cutoff_ts]:
-                    _SESSION_VISIT_TRACKER.pop(k_old, None)
-
-            dedup_keys = [
-                f"vis:{today_key}:{visitor_key}",
-                f"ip:{today_key}:{ip}|{ua[:40]}",
-            ]
-            if user_obj and user_obj.get("id"):
-                dedup_keys.append(f"uid:{today_key}:{user_obj['id']}")
-
-            already_counted_in_session = any(
-                (now_ts - _SESSION_VISIT_TRACKER.get(dk, 0.0)) < VISIT_SESSION_GAP_SECONDS
-                for dk in dedup_keys
-            )
+            uid = str(user_obj["id"]) if user_obj and user_obj.get("id") else ""
+            has_pub_ip = bool(ip and not is_private_ip(ip) and ip != "testclient")
+            canon_id = f"uid:{uid}" if uid else (f"ip:{ip}" if has_pub_ip else visitor_key)
 
             visits = store.visits
+            all_canon = visits.setdefault("unique_visitor_ids", [])
+            known_vkeys = visits.setdefault("known_visitor_keys", [])
+            known_users = visits.setdefault("known_user_ids", [])
+            known_ips = visits.setdefault("known_ips", [])
+
+            seen_ever = (
+                (visitor_key in all_canon)
+                or (visitor_key in known_vkeys)
+                or (bool(uid) and uid in known_users)
+                or (has_pub_ip and ip in known_ips)
+            )
+            if not seen_ever and canon_id not in all_canon:
+                all_canon.append(canon_id)
+            if visitor_key not in known_vkeys:
+                known_vkeys.append(visitor_key)
+            if uid and uid not in known_users:
+                known_users.append(uid)
+            if has_pub_ip and ip not in known_ips:
+                known_ips.append(ip)
+
             daily = visits.setdefault("daily", {})
-            day_entry = daily.setdefault(today_key, {"visits": 0, "unique_ids": []})
+            day_entry = daily.setdefault(
+                today_key,
+                {"visits": 0, "unique_ids": [], "seen_visitor_keys": [], "seen_user_ids": [], "seen_ips": []},
+            )
+            day_canon = day_entry.setdefault("unique_ids", [])
+            day_vkeys = day_entry.setdefault("seen_visitor_keys", [])
+            day_uids = day_entry.setdefault("seen_user_ids", [])
+            day_ips = day_entry.setdefault("seen_ips", [])
 
-            if visitor_key not in visits["unique_visitor_ids"]:
-                visits["unique_visitor_ids"].append(visitor_key)
-            if visitor_key not in day_entry["unique_ids"]:
-                day_entry["unique_ids"].append(visitor_key)
+            seen_today = (
+                (visitor_key in day_canon)
+                or (visitor_key in day_vkeys)
+                or (bool(uid) and uid in day_uids)
+                or (has_pub_ip and ip in day_ips)
+            )
 
-            if not already_counted_in_session:
-                visits["total_visits"] = int(visits.get("total_visits", 0)) + 1
+            if visitor_key not in day_vkeys:
+                day_vkeys.append(visitor_key)
+            if uid and uid not in day_uids:
+                day_uids.append(uid)
+            if has_pub_ip and ip not in day_ips:
+                day_ips.append(ip)
+
+            if not seen_today:
+                if canon_id not in day_canon:
+                    day_canon.append(canon_id)
                 day_entry["visits"] = int(day_entry.get("visits", 0)) + 1
-                for dk in dedup_keys:
-                    _SESSION_VISIT_TRACKER[dk] = now_ts
+                visits["total_visits"] = int(visits.get("total_visits", 0)) + 1
 
             recent = visits.setdefault("recent", [])
             recent.append({

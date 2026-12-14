@@ -1,4 +1,5 @@
 import asyncio
+import ipaddress
 import json
 import logging
 import uuid
@@ -43,40 +44,109 @@ def _default_visits() -> Dict[str, Any]:
     return {
         "total_visits": 0,
         "unique_visitor_ids": [],
+        "known_visitor_keys": [],
+        "known_user_ids": [],
+        "known_ips": [],
         "daily": {},
         "recent": [],
         "session_dedup_v1": True,
+        "session_dedup_v2": True,
     }
 
 
-def reconcile_inflated_visit_counts(visits: Dict[str, Any]) -> bool:
+def _canonical_identity_from_profile(vid: str, visitor_profiles: Optional[Dict[str, Dict[str, Any]]]) -> tuple[str, str, str]:
+    """Return (canonical_id, user_id, ip) for a stored visitor_id using profile telemetry."""
+    prof = (visitor_profiles or {}).get(vid) or {}
+    uid = str(prof.get("user_id") or "").strip()
+    ip = str(prof.get("ip") or "").strip()
+    is_pub_ip = False
+    if ip and ip not in ("unknown", "testclient"):
+        try:
+            ip_obj = ipaddress.ip_address(ip)
+            is_pub_ip = not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved)
+        except ValueError:
+            is_pub_ip = False
+    if uid:
+        return f"uid:{uid}", uid, ip if is_pub_ip else ""
+    if is_pub_ip:
+        return f"ip:{ip}", "", ip
+    return vid, "", ""
+
+
+def reconcile_inflated_visit_counts(
+    visits: Dict[str, Any],
+    visitor_profiles: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> bool:
     """
-    One-time idempotent reconciliation for historical pageview inflation:
-    earlier builds incremented `visits` on every page-to-page navigation inside
-    the same session. Realigns historical daily & total visit counts with real
-    deduplicated unique visitor sessions while preserving future session counts.
+    Idempotent reconciliation for historical pageview & multi-tab/incognito inflation:
+    collapses multi-page navigations and multi-tab visits from the same user or public IP
+    into canonical visitor sessions per day and all-time.
     """
-    if not isinstance(visits, dict) or visits.get("session_dedup_v1"):
+    if not isinstance(visits, dict) or visits.get("session_dedup_v2"):
         return False
+
+    known_vkeys = list(dict.fromkeys(visits.get("known_visitor_keys") or visits.get("unique_visitor_ids") or []))
+    known_users = list(dict.fromkeys(visits.get("known_user_ids") or []))
+    known_ips = list(dict.fromkeys(visits.get("known_ips") or []))
+    canonical_all = []
+    seen_canon_all = set()
+
+    for vid in list(visits.get("unique_visitor_ids") or []):
+        canon, uid, ip = _canonical_identity_from_profile(vid, visitor_profiles)
+        if vid not in known_vkeys:
+            known_vkeys.append(vid)
+        if uid and uid not in known_users:
+            known_users.append(uid)
+        if ip and ip not in known_ips:
+            known_ips.append(ip)
+        if canon not in seen_canon_all:
+            seen_canon_all.add(canon)
+            canonical_all.append(canon)
 
     daily = visits.setdefault("daily", {})
     sum_daily = 0
     for day_key, entry in daily.items():
         if not isinstance(entry, dict):
             continue
-        uids = list(dict.fromkeys(entry.get("unique_ids") or []))
-        entry["unique_ids"] = uids
-        dedup_count = len(uids)
-        if dedup_count > 0:
-            entry["visits"] = dedup_count
-        else:
-            entry["visits"] = 0 if int(entry.get("visits", 0)) > 0 else 0
-        sum_daily += int(entry["visits"])
+        day_canon = []
+        seen_day_canon = set()
+        seen_vkeys = list(dict.fromkeys(entry.get("seen_visitor_keys") or []))
+        seen_uids = list(dict.fromkeys(entry.get("seen_user_ids") or []))
+        seen_ips = list(dict.fromkeys(entry.get("seen_ips") or []))
 
-    all_uids = list(dict.fromkeys(visits.get("unique_visitor_ids") or []))
-    visits["unique_visitor_ids"] = all_uids
-    visits["total_visits"] = max(len(all_uids), sum_daily)
+        for vid in list(entry.get("unique_ids") or []):
+            canon, uid, ip = _canonical_identity_from_profile(vid, visitor_profiles)
+            if vid not in seen_vkeys:
+                seen_vkeys.append(vid)
+            if uid and uid not in seen_uids:
+                seen_uids.append(uid)
+            if ip and ip not in seen_ips:
+                seen_ips.append(ip)
+            if canon not in seen_day_canon:
+                seen_day_canon.add(canon)
+                day_canon.append(canon)
+            if canon not in seen_canon_all:
+                seen_canon_all.add(canon)
+                canonical_all.append(canon)
+            if uid and uid not in known_users:
+                known_users.append(uid)
+            if ip and ip not in known_ips:
+                known_ips.append(ip)
+
+        entry["unique_ids"] = day_canon
+        entry["seen_visitor_keys"] = seen_vkeys
+        entry["seen_user_ids"] = seen_uids
+        entry["seen_ips"] = seen_ips
+        entry["visits"] = len(day_canon)
+        sum_daily += len(day_canon)
+
+    visits["unique_visitor_ids"] = canonical_all
+    visits["known_visitor_keys"] = known_vkeys
+    visits["known_user_ids"] = known_users
+    visits["known_ips"] = known_ips
+    visits["total_visits"] = max(len(canonical_all), sum_daily)
     visits["session_dedup_v1"] = True
+    visits["session_dedup_v2"] = True
     return True
 
 
@@ -145,15 +215,19 @@ class InMemoryStore:
         self.notifications = _deserialize_value(raw.get("notifications", {}))
         self.audit_logs = _deserialize_value(raw.get("audit_logs", []))
         visits = raw.get("visits") or {}
+        self.visitor_profiles = _deserialize_value(raw.get("visitor_profiles", {}))
         self.visits = {
             "total_visits": int(visits.get("total_visits", 0)),
             "unique_visitor_ids": list(visits.get("unique_visitor_ids", [])),
+            "known_visitor_keys": list(visits.get("known_visitor_keys", [])),
+            "known_user_ids": list(visits.get("known_user_ids", [])),
+            "known_ips": list(visits.get("known_ips", [])),
             "daily": dict(visits.get("daily", {})),
             "recent": list(visits.get("recent", [])),
             "session_dedup_v1": bool(visits.get("session_dedup_v1", False)),
+            "session_dedup_v2": bool(visits.get("session_dedup_v2", False)),
         }
-        reconcile_inflated_visit_counts(self.visits)
-        self.visitor_profiles = _deserialize_value(raw.get("visitor_profiles", {}))
+        reconcile_inflated_visit_counts(self.visits, self.visitor_profiles)
         self.sessions = _deserialize_value(raw.get("sessions", {}))
         self.ip_geo_cache = _deserialize_value(raw.get("ip_geo_cache", {}))
         self.blocked_ips = _deserialize_value(raw.get("blocked_ips", {}))
@@ -214,7 +288,7 @@ class InMemoryStore:
         try:
             doc = await db_manager.db.app_state.find_one({"_id": "primary"})
             if doc and isinstance(doc.get("state"), dict):
-                had_migration = not bool((doc["state"].get("visits") or {}).get("session_dedup_v1"))
+                had_migration = not bool((doc["state"].get("visits") or {}).get("session_dedup_v2"))
                 self.import_state(doc["state"])
                 logger.info("Restored store state from MongoDB.")
                 if had_migration:
