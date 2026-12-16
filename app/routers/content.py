@@ -10,6 +10,7 @@ under `<backend>/data/site_content.json` so edits survive restarts in local/dev.
 Sections missing from storage fall back to `app/data/default_site_content.json`.
 """
 import copy
+import hashlib
 import json
 import logging
 import uuid
@@ -17,7 +18,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import APIRouter, Body, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, UploadFile, File
+from fastapi.responses import JSONResponse
 from app.core.database import db_manager
 from app.core.security import require_admin
 from app.core.config import settings
@@ -176,10 +178,19 @@ async def upload_cms_image(
 
 # ---------------------------------------------------------------- public
 
+def _etag_for(tag: str) -> str:
+    digest = hashlib.sha1(tag.encode("utf-8")).hexdigest()[:16]
+    return f'W/"{digest}"'
+
+
 @router.get("/content")
-async def get_public_content():
+async def get_public_content(request: Request, response: Response):
     """All public website sections (admin_* dashboards are excluded)."""
     await _ensure_loaded()
+    etag = _etag_for(f"pub:{cache.updated_at}")
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
     return {
         "updated_at": cache.updated_at,
         "sections": {k: _merged(k) for k in DEFAULTS if not k.startswith(ADMIN_PREFIX)},
@@ -187,19 +198,27 @@ async def get_public_content():
 
 
 @router.get("/content/{section}")
-async def get_public_section(section: str):
+async def get_public_section(section: str, request: Request, response: Response):
     _require_known(section)
     if section.startswith(ADMIN_PREFIX):
         raise HTTPException(status_code=404, detail=f"Unknown content section '{section}'")
     await _ensure_loaded()
+    etag = _etag_for(f"pub:{section}:{cache.updated_at}")
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
     return _merged(section)
 
 
 # ---------------------------------------------------------------- admin
 
 @router.get("/admin/content")
-async def get_all_content(admin: dict = Depends(require_admin)):
+async def get_all_content(request: Request, response: Response, admin: dict = Depends(require_admin)):
     await _ensure_loaded()
+    etag = _etag_for(f"adm:{cache.updated_at}")
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
     return {
         "updated_at": cache.updated_at,
         "sections": {k: _merged(k) for k in DEFAULTS},

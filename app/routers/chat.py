@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from app.core.pagination import paginate_items
 from app.core.security import decode_access_token, require_admin, require_auth
 from app.services.email_service import _simple_html, trigger_email_background
 from app.services.quota_service import access_job_for_user
@@ -302,13 +303,18 @@ async def start_or_get_conversation(
 
 
 @router.get("/conversations")
-async def list_my_conversations(user: dict = Depends(require_auth)):
+async def list_my_conversations(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    user: dict = Depends(require_auth),
+):
     user_id = str(user.get("sub") or "")
     mine = [c for c in store.conversations.values() if user_id in (c.get("participants") or [])]
     mine.sort(key=lambda c: str(c.get("last_message_at") or c.get("created_at") or ""), reverse=True)
-    serialized = [_serialize_conversation(c, user_id) for c in mine]
-    total_unread = sum(c["unread_count"] for c in serialized)
-    return {"conversations": serialized, "unread_total": total_unread}
+    total_unread = sum(int((c.get("unread") or {}).get(user_id, 0)) for c in mine)
+    paged_convs, meta = paginate_items(mine, page, limit)
+    serialized = [_serialize_conversation(c, user_id) for c in paged_convs]
+    return {"conversations": serialized, "unread_total": total_unread, **meta}
 
 
 @router.get("/unread-count")
@@ -323,7 +329,12 @@ async def get_chat_unread_count(user: dict = Depends(require_auth)):
 
 
 @router.get("/conversations/{conv_id}/messages")
-async def get_conversation_messages(conv_id: str, user: dict = Depends(require_auth)):
+async def get_conversation_messages(
+    conv_id: str,
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
+    user: dict = Depends(require_auth),
+):
     user_id = str(user.get("sub") or "")
     conv = store.conversations.get(conv_id)
     if not conv:
@@ -331,12 +342,20 @@ async def get_conversation_messages(conv_id: str, user: dict = Depends(require_a
     if user_id not in (conv.get("participants") or []):
         raise HTTPException(status_code=403, detail="Unauthorized to read this conversation")
 
-    conv.setdefault("unread", {})[user_id] = 0
+    unread_map = conv.setdefault("unread", {})
+    if int(unread_map.get(user_id, 0)) > 0:
+        unread_map[user_id] = 0
+        store.save_state()
+
     msgs = store.chat_messages.get(conv_id, [])
-    store.save_state()
+    # Page 1 returns the newest `limit` messages in chronological order
+    reversed_msgs = list(reversed(msgs))
+    paged_desc, meta = paginate_items(reversed_msgs, page, limit)
+    paged_chrono = list(reversed(paged_desc))
     return {
         "conversation": _serialize_conversation(conv, user_id),
-        "messages": msgs,
+        "messages": paged_chrono,
+        **meta,
     }
 
 
@@ -450,7 +469,8 @@ async def admin_chat_websocket(websocket: WebSocket, token: Optional[str] = Quer
 @router.get("/admin/conversations")
 async def admin_list_all_conversations(
     search: str = "",
-    limit: int = 200,
+    page: int = Query(1, ge=1),
+    limit: int = Query(30, ge=1, le=100),
     admin: dict = Depends(require_admin),
 ):
     all_convs = sorted(
@@ -499,9 +519,11 @@ async def admin_list_all_conversations(
 
     total_messages = sum(len(msgs) for msgs in store.chat_messages.values())
     online_user_ids = [uid for uid in manager.active.keys()]
+    paged_convs, meta = paginate_items(serialized, page, limit)
 
     return {
-        "conversations": serialized[: max(1, min(limit, 500))],
+        "conversations": paged_convs,
+        **meta,
         "summary": {
             "total_conversations": len(all_convs),
             "total_messages": total_messages,
@@ -514,16 +536,21 @@ async def admin_list_all_conversations(
 @router.get("/admin/conversations/{conv_id}/messages")
 async def admin_get_conversation_messages(
     conv_id: str,
+    page: int = Query(1, ge=1),
+    limit: int = Query(50, ge=1, le=200),
     admin: dict = Depends(require_admin),
 ):
     conv = store.conversations.get(conv_id)
     if not conv:
         raise HTTPException(status_code=404, detail="Conversation not found")
 
-    msgs = [_enrich_message_for_admin(m) for m in store.chat_messages.get(conv_id, [])]
+    raw_msgs = store.chat_messages.get(conv_id, [])
+    paged_desc, meta = paginate_items(list(reversed(raw_msgs)), page, limit)
+    msgs = [_enrich_message_for_admin(m) for m in reversed(paged_desc)]
     return {
         "conversation": _serialize_admin_conversation(conv),
         "messages": msgs,
+        **meta,
     }
 
 

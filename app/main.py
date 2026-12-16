@@ -102,19 +102,26 @@ async def telemetry_and_security_middleware(request: Request, call_next):
     response = await call_next(request)
 
     # Edge / browser caching for public read-only endpoints so Cloudflare absorbs repeat bot & SSR hits
-    if method == "GET" and response.status_code == 200 and not auth_hdr and "cache-control" not in response.headers:
+    if method == "GET" and response.status_code in (200, 304) and "cache-control" not in response.headers:
         if path.startswith("/api/v1/locations"):
-            response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=86400"
+            response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800"
         elif path.startswith(("/api/v1/categories", "/api/v1/content")):
-            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
         elif path == "/api/v1/analytics/cookie-config":
-            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
+            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
+        elif path == "/api/v1/jobs/seo-index":
+            response.headers["Cache-Control"] = "public, max-age=180, s-maxage=300, stale-while-revalidate=900"
         elif path.startswith("/api/v1/jobs") and not path.startswith("/api/v1/jobs/my"):
-            response.headers["Cache-Control"] = "public, max-age=30, s-maxage=120, stale-while-revalidate=300"
+            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
 
-    # Record direct API/bot/scraper/probe traffic (frontend JS visits already record via /analytics/visit; skip benign admin polling)
-    if not path.startswith("/api/v1/analytics/visit") and (
-        not path.startswith("/api/v1/admin") or response.status_code in (401, 403)
+    # Record direct API/bot/scraper/probe traffic (skip benign admin polling and high-frequency static/config reads)
+    is_benign_public_config = method == "GET" and response.status_code in (200, 304) and path.startswith(
+        ("/api/v1/content", "/api/v1/locations", "/api/v1/analytics/cookie-config", "/api/v1/categories")
+    )
+    if (
+        not is_benign_public_config
+        and not path.startswith("/api/v1/analytics/visit")
+        and (not path.startswith("/api/v1/admin") or response.status_code in (401, 403))
     ):
         try:
             vid_hdr = request.headers.get("x-visitor-id")

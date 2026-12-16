@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query
+from app.core.pagination import paginate_items
 
 router = APIRouter(prefix="/locations", tags=["USA Locations"])
 
@@ -34,17 +35,23 @@ def resolve_us_state(state_query: str) -> Optional[dict]:
 
 
 @router.get("/states")
-async def get_us_states():
-    """Return all 50 US states + DC with city counts."""
-    return {"states": _STATES_LIST, "total": len(_STATES_LIST)}
+async def get_us_states(
+    page: int = Query(1, ge=1),
+    limit: int = Query(60, ge=1, le=100),
+):
+    """Return US states + DC with city counts (paginated)."""
+    paged, meta = paginate_items(_STATES_LIST, page, limit)
+    return {"states": paged, **meta}
 
 
 @router.get("/cities")
 async def get_us_cities(
     state: str = Query(..., description="US state code (e.g. TX) or full name (e.g. Texas)"),
     q: Optional[str] = Query(None, description="Optional case-insensitive city search filter"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(100, ge=1, le=500),
 ):
-    """Return all small and large cities/towns for a given US state."""
+    """Return paginated cities/towns for a given US state."""
     entry = resolve_us_state(state)
     if not entry:
         raise HTTPException(status_code=404, detail=f"US state '{state}' not found")
@@ -54,11 +61,12 @@ async def get_us_cities(
         needle = q.strip().lower()
         cities = [c for c in cities if needle in c.lower()]
 
+    paged, meta = paginate_items(cities, page, limit)
     return {
         "code": entry["code"],
         "name": entry["name"],
-        "cities": cities,
-        "total": len(cities),
+        "cities": paged,
+        **meta,
     }
 
 

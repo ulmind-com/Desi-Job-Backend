@@ -1,3 +1,5 @@
+import hashlib
+import json
 from typing import Optional
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
@@ -28,9 +30,14 @@ class CookieConsentPayload(BaseModel):
 
 
 @router.get("/cookie-config")
-async def read_public_cookie_config():
-    """Return dynamic admin-controlled cookie consent widget settings."""
-    return get_cookie_config()
+async def read_public_cookie_config(request: Request, response: Response):
+    """Return dynamic admin-controlled cookie consent widget settings with ETag."""
+    cfg = get_cookie_config()
+    etag = f'W/"{hashlib.sha1(json.dumps(cfg, sort_keys=True).encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return cfg
 
 
 @router.post("/cookie-consent")

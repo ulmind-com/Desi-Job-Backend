@@ -1,9 +1,11 @@
+import hashlib
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Request, Response
 from pydantic import BaseModel
+from app.core.pagination import paginate_items
 from app.schemas.job import (
     JobCreate,
     JobUpdate,
@@ -138,17 +140,81 @@ async def list_jobs(
         "semantic_terms": expanded_query["synonyms"] if expanded_query else [],
     }
 
+
+@router.get("/seo-index")
+async def list_jobs_seo_index(
+    request: Request,
+    response: Response,
+    page: int = Query(1, ge=1),
+    limit: int = Query(100, ge=1, le=250),
+):
+    """Lightweight paginated index of active approved jobs for sitemaps and SEO hub pages."""
+    etag_seed = f"seo:{store.catalog_version}:{page}:{limit}:{len(store.jobs)}"
+    etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+
+    active = [
+        j for j in store.jobs.values()
+        if j.get("status") == "active" and j.get("moderation_status") == "approved"
+    ]
+    active.sort(
+        key=lambda j: j.get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+        reverse=True,
+    )
+    paged, meta = paginate_items(active, page, limit)
+    slim_items = [
+        {
+            "id": j.get("id"),
+            "title": j.get("title"),
+            "company": j.get("company"),
+            "company_logo": j.get("company_logo"),
+            "category": j.get("category"),
+            "category_id": j.get("category_id"),
+            "description": (j.get("description") or "")[:200],
+            "skills": list(j.get("skills") or [])[:6],
+            "location": j.get("location"),
+            "country": j.get("country", "USA"),
+            "city": j.get("city"),
+            "state": j.get("state"),
+            "work_mode": j.get("work_mode", "On-site"),
+            "employment_type": j.get("employment_type", "Full-time"),
+            "min_salary": j.get("min_salary"),
+            "max_salary": j.get("max_salary"),
+            "currency": j.get("currency", "$"),
+            "salary_period": j.get("salary_period", "Month"),
+            "openings": j.get("openings", 1),
+            "status": j.get("status"),
+            "moderation_status": j.get("moderation_status"),
+            "created_at": j.get("created_at"),
+            "updated_at": j.get("updated_at"),
+        }
+        for j in paged
+    ]
+    return {"items": slim_items, **meta}
+
+
 @router.get("/my/jobs")
-async def get_my_posted_jobs(user: dict = Depends(require_auth)):
+async def get_my_posted_jobs(
+    page: int = Query(1, ge=1),
+    limit: int = Query(15, ge=1, le=50),
+    user: dict = Depends(require_auth),
+):
     user_id = user.get("sub")
     my_jobs = [j for j in store.jobs.values() if j.get("employer_id") == user_id]
-    my_jobs.sort(key=lambda x: x.get("created_at"), reverse=True)
-    return my_jobs
+    my_jobs.sort(key=lambda x: x.get("created_at") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    paged, meta = paginate_items(my_jobs, page, limit)
+    return {"items": paged, **meta}
 
 
 @router.get("/my/requests")
-async def get_my_job_update_requests(user: dict = Depends(require_auth)):
-    """Return update requests submitted by the logged-in employer/user."""
+async def get_my_job_update_requests(
+    page: int = Query(1, ge=1),
+    limit: int = Query(15, ge=1, le=50),
+    user: dict = Depends(require_auth),
+):
+    """Return paginated update requests submitted by the logged-in employer/user."""
     user_id = user.get("sub")
     user_email = str(user.get("email") or "").lower()
     reqs = [
@@ -158,7 +224,8 @@ async def get_my_job_update_requests(user: dict = Depends(require_auth)):
         or (r.get("job_id") and store.jobs.get(r["job_id"], {}).get("employer_id") == user_id)
     ]
     reqs.sort(key=lambda x: str(x.get("created_at") or ""), reverse=True)
-    return {"requests": reqs, "total": len(reqs)}
+    paged, meta = paginate_items(reqs, page, limit)
+    return {"requests": paged, **meta}
 
 
 @router.get("/{job_id}", response_model=JobOut)
@@ -243,7 +310,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     })
     
     store.jobs[job_id] = new_job
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return new_job
 
 @router.patch("/{job_id}")
@@ -282,7 +349,7 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
         "details": f"Updated job details: {job.get('title')} at {job.get('company')}",
         "timestamp": now,
     })
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return job
 
 
@@ -330,7 +397,7 @@ async def expire_or_reopen_job(
         "details": detail_msg,
         "timestamp": now,
     })
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return {"message": detail_msg, "job": job}
 
 
@@ -414,5 +481,5 @@ async def delete_job(job_id: str, user: dict = Depends(require_auth)):
         raise HTTPException(status_code=403, detail="You do not have permission to delete this job")
 
     del store.jobs[job_id]
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return {"message": "Job deleted successfully"}

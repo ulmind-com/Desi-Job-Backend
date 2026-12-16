@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query, Depends
 from app.schemas.application import (
     ApplicationCreate, ApplicationStatusUpdate, ApplicationOut, ApplicationListResponse
 )
+from app.core.pagination import paginate_items
 from app.core.security import require_auth
 from app.services.seed_service import store
 from app.services.email_service import send_application_emails, send_status_update_email
@@ -149,7 +150,12 @@ async def get_my_applications(
     }
 
 @router.get("/job/{job_id}")
-async def get_applications_for_job(job_id: str, user: dict = Depends(require_auth)):
+async def get_applications_for_job(
+    job_id: str,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    user: dict = Depends(require_auth),
+):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -162,8 +168,8 @@ async def get_applications_for_job(job_id: str, user: dict = Depends(require_aut
         
     apps = [a for a in store.applications.values() if a["job_id"] == job_id]
     apps.sort(key=lambda x: x["created_at"], reverse=True)
-    store.save_state()
-    return apps
+    paged, meta = paginate_items(apps, page, limit)
+    return {"items": paged, **meta}
 
 @router.patch("/{application_id}/status")
 async def update_application_status(

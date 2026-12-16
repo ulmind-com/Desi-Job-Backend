@@ -2,10 +2,11 @@ import os
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends, Response
+from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from app.schemas.resume import ResumeCreate, ResumeOut, ResumeStructuredData
+from app.core.pagination import paginate_items
 from app.core.security import require_auth, get_optional_user_payload
 from app.core.config import settings
 from app.services.grok_service import extract_resume_from_image, extract_resume_from_text
@@ -107,11 +108,16 @@ async def save_resume(req: ResumeCreate, user: dict = Depends(require_auth)):
     return resume_obj
 
 @router.get("/my-resumes")
-async def get_my_resumes(user: dict = Depends(require_auth)):
+async def get_my_resumes(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    user: dict = Depends(require_auth),
+):
     user_id = user.get("sub")
     resumes = [r for r in store.resumes.values() if r["user_id"] == user_id]
     resumes.sort(key=lambda x: x["created_at"], reverse=True)
-    return resumes
+    paged, meta = paginate_items(resumes, page, limit)
+    return {"items": paged, **meta}
 
 @router.get("/{resume_id}")
 async def get_resume_by_id(resume_id: str, user: dict = Depends(require_auth)):

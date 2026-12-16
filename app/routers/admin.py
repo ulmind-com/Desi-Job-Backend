@@ -1,8 +1,10 @@
 import uuid
+from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Depends, Query
 from pydantic import BaseModel
+from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.services.seed_service import store
 from app.services.telemetry_service import (
@@ -10,6 +12,7 @@ from app.services.telemetry_service import (
     force_logoff_session,
     force_logoff_user,
     get_cookie_config,
+    get_visitor_telemetry_detail,
     sweep_idle_sessions,
     update_cookie_config,
 )
@@ -32,7 +35,11 @@ def _parse_dt(val) -> Optional[datetime]:
 
 
 @router.get("/dashboard")
-async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
+async def get_admin_dashboard_metrics(
+    pipeline_page: int = Query(1, ge=1),
+    pipeline_limit: int = Query(10, ge=1, le=50),
+    admin: dict = Depends(require_admin),
+):
     """Real-time analytics aggregated strictly from live store records (zero dummy data)."""
     now = datetime.now(timezone.utc)
     today_key = now.strftime("%Y-%m-%d")
@@ -163,10 +170,16 @@ async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
         reverse=True,
     )
 
-    # Real pipeline matrix across actual jobs
+    # Real pipeline matrix across actual jobs (O(J + A) grouping + pagination)
+    apps_by_job: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for a in all_apps:
+        jid = a.get("job_id")
+        if jid:
+            apps_by_job[jid].append(a)
+
     pipeline_matrix = []
     for j in all_jobs:
-        j_apps = [a for a in all_apps if a.get("job_id") == j.get("id")]
+        j_apps = apps_by_job.get(j.get("id") or "", [])
         pipeline_matrix.append({
             "id": j.get("id"),
             "role": j.get("title"),
@@ -186,10 +199,11 @@ async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
             "views": int(j.get("views_count", 0)),
         })
     pipeline_matrix.sort(key=lambda p: (p["applied"], p["views"]), reverse=True)
+    paged_pipeline, pipeline_meta = paginate_items(pipeline_matrix, pipeline_page, pipeline_limit)
 
-    # Real recent applications & recent users
+    # Real recent applications & recent users (omit heavy resume_snapshot blob; fetch on-demand by ID)
     recent_apps = []
-    for a in sorted(all_apps, key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)[:15]:
+    for a in sorted(all_apps, key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)[:10]:
         job = store.jobs.get(a.get("job_id", ""), {})
         recent_apps.append({
             "id": a.get("id"),
@@ -202,14 +216,14 @@ async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
             "job_location": a.get("job_location") or job.get("location"),
             "employment_type": job.get("employment_type") or "Full-time",
             "status": a.get("status"),
-            "cover_letter": a.get("cover_letter"),
+            "cover_letter": (a.get("cover_letter") or "")[:240] or None,
             "resume_id": a.get("resume_id"),
-            "resume_snapshot": a.get("resume_snapshot"),
+            "has_resume": bool(a.get("resume_snapshot") or a.get("resume_id")),
             "created_at": a.get("created_at"),
         })
 
     recent_users = []
-    for u in sorted(registered_users, key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)[:15]:
+    for u in sorted(registered_users, key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)[:10]:
         recent_users.append({
             "id": u.get("id"),
             "name": u.get("name"),
@@ -272,7 +286,8 @@ async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
         "daily_visits": daily_visits,
         "daily_applications": daily_applications,
         "categories_breakdown": categories_breakdown,
-        "pipeline_matrix": pipeline_matrix,
+        "pipeline_matrix": paged_pipeline,
+        "pipeline_pagination": pipeline_meta,
         "recent_applications": recent_apps,
         "recent_users": recent_users,
         "recent_activity": recent_activity,
@@ -281,17 +296,23 @@ async def get_admin_dashboard_metrics(admin: dict = Depends(require_admin)):
 
 @router.get("/visitors")
 async def get_admin_visitors(
-    days: int = 30,
+    days: int = Query(14, ge=1, le=365),
+    include_recorded_daily: bool = Query(False),
+    recorded_page: int = Query(1, ge=1),
+    recorded_limit: int = Query(30, ge=1, le=100),
+    include_recent: bool = Query(True),
+    recent_page: int = Query(1, ge=1),
+    recent_limit: int = Query(15, ge=1, le=50),
     admin: dict = Depends(require_admin),
 ):
-    """Real website visitor analytics tracked from the public frontend (zero hardcoding)."""
+    """Real website visitor analytics tracked from the public frontend (paginated, zero hardcoding)."""
     now = datetime.now(timezone.utc)
     today_key = now.strftime("%Y-%m-%d")
     visits_data = store.visits or {}
     daily_map = visits_data.get("daily", {})
     today_entry = daily_map.get(today_key, {})
 
-    window_days = max(1, min(int(days or 30), 365))
+    window_days = max(1, min(int(days or 14), 365))
     daily = []
     period_visits = 0
     period_unique_ids = set()
@@ -312,23 +333,28 @@ async def get_admin_visitors(
             "is_today": day_str == today_key,
         })
 
-    # Complete historical daily breakdown across every recorded date (newest first)
+    # Paginated historical daily breakdown (only built when requested, e.g. "All Recorded" tab)
     recorded_daily = []
-    for day_str in sorted(daily_map.keys(), reverse=True):
-        entry = daily_map.get(day_str, {})
-        try:
-            label = datetime.strptime(day_str, "%Y-%m-%d").strftime("%b %d, %Y")
-        except Exception:
-            label = day_str
-        recorded_daily.append({
-            "date": day_str,
-            "label": label,
-            "visits": int(entry.get("visits", 0)),
-            "unique_visitors": len(entry.get("unique_ids", [])),
-            "is_today": day_str == today_key,
-        })
+    recorded_meta = {"total": len(daily_map), "page": recorded_page, "limit": recorded_limit, "total_pages": max(1, (len(daily_map) + recorded_limit - 1) // recorded_limit)}
+    if include_recorded_daily:
+        all_days_sorted = sorted(daily_map.keys(), reverse=True)
+        paged_keys, recorded_meta = paginate_items(all_days_sorted, recorded_page, recorded_limit)
+        for day_str in paged_keys:
+            entry = daily_map.get(day_str, {})
+            try:
+                label = datetime.strptime(day_str, "%Y-%m-%d").strftime("%b %d, %Y")
+            except Exception:
+                label = day_str
+            recorded_daily.append({
+                "date": day_str,
+                "label": label,
+                "visits": int(entry.get("visits", 0)),
+                "unique_visitors": len(entry.get("unique_ids", [])),
+                "is_today": day_str == today_key,
+            })
 
-    recent = list(reversed(visits_data.get("recent", [])[-50:]))
+    recent_all = list(reversed(visits_data.get("recent", []))) if include_recent else []
+    paged_recent, recent_meta = paginate_items(recent_all, recent_page, recent_limit) if include_recent else ([], {"total": 0, "page": 1, "limit": recent_limit, "total_pages": 1})
     return {
         "total_visits": int(visits_data.get("total_visits", 0)),
         "unique_visitors": len(visits_data.get("unique_visitor_ids", [])),
@@ -342,7 +368,9 @@ async def get_admin_visitors(
         },
         "daily": daily,
         "recorded_daily": recorded_daily,
-        "recent": recent,
+        "recorded_daily_pagination": recorded_meta,
+        "recent": paged_recent,
+        "recent_pagination": recent_meta,
     }
 
 
@@ -352,13 +380,42 @@ class BlockIpRequest(BaseModel):
 
 
 @router.get("/traffic")
-async def get_live_traffic_intelligence(admin: dict = Depends(require_admin)):
+async def get_live_traffic_intelligence(
+    visitor_page: int = Query(1, ge=1),
+    visitor_limit: int = Query(25, ge=1, le=100),
+    visitor_filter: str = Query("all"),
+    q: str = Query(""),
+    session_page: int = Query(1, ge=1),
+    session_limit: int = Query(25, ge=1, le=100),
+    consent_page: int = Query(1, ge=1),
+    consent_limit: int = Query(25, ge=1, le=100),
+    include_visited_pages: bool = Query(False),
+    admin: dict = Depends(require_admin),
+):
     """
-    Complete real-time visitor & security intelligence:
+    Complete real-time visitor & security intelligence (paginated):
     Visitor IP, Country, City, ISP, Bot/Suspicious scoring, Page Visited trail,
     Logged-in User, Time Online, and active 30-min idle sessions.
     """
-    return build_admin_traffic_intelligence()
+    return build_admin_traffic_intelligence(
+        visitor_page=visitor_page,
+        visitor_limit=visitor_limit,
+        visitor_filter=visitor_filter,
+        q=q,
+        session_page=session_page,
+        session_limit=session_limit,
+        consent_page=consent_page,
+        consent_limit=consent_limit,
+        include_visited_pages=include_visited_pages,
+    )
+
+
+@router.get("/traffic/visitors/{visitor_id}")
+async def get_traffic_visitor_detail(visitor_id: str, admin: dict = Depends(require_admin)):
+    detail = get_visitor_telemetry_detail(visitor_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Visitor not found")
+    return detail
 
 
 @router.post("/sessions/{session_id}/force-logoff")
@@ -455,26 +512,62 @@ async def admin_unblock_ip(req: BlockIpRequest, admin: dict = Depends(require_ad
 @router.get("/users")
 async def get_all_users(
     role: Optional[str] = None,
+    q: Optional[str] = None,
     include_admins: bool = False,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     admin: dict = Depends(require_admin),
 ):
     now = datetime.now(timezone.utc)
+    app_counts: Dict[str, int] = defaultdict(int)
+    for a in store.applications.values():
+        uid = a.get("user_id")
+        if uid:
+            app_counts[uid] += 1
+    res_counts: Dict[str, int] = defaultdict(int)
+    for r in store.resumes.values():
+        uid = r.get("user_id")
+        if uid:
+            res_counts[uid] += 1
+    job_counts: Dict[str, int] = defaultdict(int)
+    for j in store.jobs.values():
+        uid = j.get("employer_id")
+        if uid:
+            job_counts[uid] += 1
+
+    counts = {"all": 0, "job_seeker": 0, "employer": 0}
+    q_clean = (q or "").strip().lower()
     users_list = []
     for u in store.users.values():
         u_role = u.get("role")
         if not include_admins and u_role in ["admin", "super_admin"]:
             continue
+        counts["all"] += 1
+        if u_role == "job_seeker":
+            counts["job_seeker"] += 1
+        elif u_role == "employer":
+            counts["employer"] += 1
+
         if role and role != "all" and u_role != role:
             continue
+        if q_clean:
+            hay = f"{u.get('name') or ''} {u.get('email') or ''} {u.get('location') or ''} {u.get('phone') or ''}".lower()
+            if q_clean not in hay:
+                continue
+        uid = u.get("id") or ""
         safe = u.copy()
         safe.pop("hashed_password", None)
-        safe["applications_count"] = sum(1 for a in store.applications.values() if a.get("user_id") == u.get("id"))
-        safe["resumes_count"] = sum(1 for r in store.resumes.values() if r.get("user_id") == u.get("id"))
-        safe["posted_jobs_count"] = sum(1 for j in store.jobs.values() if j.get("employer_id") == u.get("id"))
+        avatar = safe.get("avatar_url")
+        if isinstance(avatar, str) and avatar.startswith("data:") and len(avatar) > 2048:
+            safe["avatar_url"] = None
+        safe["applications_count"] = app_counts.get(uid, 0)
+        safe["resumes_count"] = res_counts.get(uid, 0)
+        safe["posted_jobs_count"] = job_counts.get(uid, 0)
         users_list.append(safe)
 
     users_list.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
-    return {"users": users_list, "total": len(users_list)}
+    paged_users, meta = paginate_items(users_list, page, limit)
+    return {"users": paged_users, "counts": counts, **meta}
 
 
 @router.patch("/users/{user_id}/status")
@@ -559,22 +652,34 @@ async def admin_delete_user(user_id: str, admin: dict = Depends(require_admin)):
 @router.get("/jobs")
 async def get_all_jobs_admin(
     moderation_status: Optional[str] = None,
+    q: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
     admin: dict = Depends(require_admin),
 ):
     now = datetime.now(timezone.utc)
-    jobs = list(store.jobs.values())
-    if moderation_status:
-        jobs = [j for j in jobs if j.get("moderation_status") == moderation_status]
+    app_counts: Dict[str, int] = defaultdict(int)
+    for a in store.applications.values():
+        jid = a.get("job_id")
+        if jid:
+            app_counts[jid] += 1
 
-    # Attach exact real application counts per job
+    q_clean = (q or "").strip().lower()
     enriched = []
-    for j in jobs:
+    for j in store.jobs.values():
+        if moderation_status and moderation_status != "all" and j.get("moderation_status") != moderation_status:
+            continue
+        if q_clean:
+            hay = f"{j.get('title') or ''} {j.get('company') or ''} {j.get('location') or ''} {j.get('category') or ''}".lower()
+            if q_clean not in hay:
+                continue
         j_copy = j.copy()
-        j_copy["applications_count"] = sum(1 for a in store.applications.values() if a.get("job_id") == j.get("id"))
+        j_copy["applications_count"] = app_counts.get(j.get("id") or "", 0)
         enriched.append(j_copy)
 
     enriched.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
-    return {"jobs": enriched, "total": len(enriched)}
+    paged_jobs, meta = paginate_items(enriched, page, limit)
+    return {"jobs": paged_jobs, **meta}
 
 
 @router.patch("/jobs/{job_id}/moderation")
@@ -603,7 +708,7 @@ async def moderate_job(
         "details": f"Admin {status} job posting: {job['title']} at {job['company']}",
         "timestamp": datetime.now(timezone.utc),
     })
-    store.save_state()
+    store.save_state(bump_catalog=True)
 
     return {"message": f"Job moderation status updated to {status}", "job": job}
 
@@ -651,7 +756,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
         "details": f"Super Admin posted new job: {new_job['title']}",
         "timestamp": now,
     })
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return new_job
 
 
@@ -686,7 +791,7 @@ async def admin_update_job(
         "details": f"Updated job: {job.get('title')} at {job.get('company')}",
         "timestamp": datetime.now(timezone.utc),
     })
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return {"message": "Job updated", "job": job}
 
 
@@ -707,39 +812,72 @@ async def admin_delete_job(job_id: str, admin: dict = Depends(require_admin)):
         "details": f"Deleted job listing: {title}",
         "timestamp": datetime.now(timezone.utc),
     })
-    store.save_state()
+    store.save_state(bump_catalog=True)
     return {"message": "Job deleted successfully"}
 
 
+def _serialize_admin_application(a: Dict[str, Any], include_resume: bool = False) -> Dict[str, Any]:
+    job = store.jobs.get(a.get("job_id", ""), {})
+    snap = a.get("resume_snapshot")
+    row = {
+        "id": a.get("id"),
+        "job_id": a.get("job_id"),
+        "user_id": a.get("user_id"),
+        "applicant_name": a.get("full_name"),
+        "applicant_email": a.get("email"),
+        "applicant_phone": a.get("phone"),
+        "job_title": a.get("job_title") or job.get("title"),
+        "company": a.get("company_name") or job.get("company"),
+        "job_location": a.get("job_location") or job.get("location"),
+        "employment_type": job.get("employment_type") or "Full-time",
+        "status": a.get("status"),
+        "cover_letter": a.get("cover_letter") if include_resume else ((a.get("cover_letter") or "")[:240] or None),
+        "resume_id": a.get("resume_id"),
+        "has_resume": bool(snap or a.get("resume_id")),
+        "employer_notes": a.get("employer_notes"),
+        "created_at": a.get("created_at"),
+        "updated_at": a.get("updated_at"),
+    }
+    if include_resume:
+        row["resume_snapshot"] = snap
+    return row
+
+
 @router.get("/applications")
-async def get_all_applications_admin(admin: dict = Depends(require_admin)):
+async def get_all_applications_admin(
+    status: Optional[str] = None,
+    q: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    include_resume: bool = Query(False),
+    admin: dict = Depends(require_admin),
+):
     now = datetime.now(timezone.utc)
+    q_clean = (q or "").strip().lower()
     apps = list(store.applications.values())
     apps.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
 
-    enriched = []
+    filtered = []
     for a in apps:
-        job = store.jobs.get(a.get("job_id", ""), {})
-        enriched.append({
-            "id": a.get("id"),
-            "job_id": a.get("job_id"),
-            "user_id": a.get("user_id"),
-            "applicant_name": a.get("full_name"),
-            "applicant_email": a.get("email"),
-            "applicant_phone": a.get("phone"),
-            "job_title": a.get("job_title") or job.get("title"),
-            "company": a.get("company_name") or job.get("company"),
-            "job_location": a.get("job_location") or job.get("location"),
-            "employment_type": job.get("employment_type") or "Full-time",
-            "status": a.get("status"),
-            "cover_letter": a.get("cover_letter"),
-            "resume_id": a.get("resume_id"),
-            "resume_snapshot": a.get("resume_snapshot"),
-            "employer_notes": a.get("employer_notes"),
-            "created_at": a.get("created_at"),
-            "updated_at": a.get("updated_at"),
-        })
-    return {"applications": enriched, "total": len(enriched)}
+        if status and status != "all" and a.get("status") != status:
+            continue
+        row = _serialize_admin_application(a, include_resume=include_resume)
+        if q_clean:
+            hay = f"{row.get('applicant_name') or ''} {row.get('applicant_email') or ''} {row.get('job_title') or ''} {row.get('company') or ''}".lower()
+            if q_clean not in hay:
+                continue
+        filtered.append(row)
+
+    paged, meta = paginate_items(filtered, page, limit)
+    return {"applications": paged, **meta}
+
+
+@router.get("/applications/{application_id}")
+async def get_admin_application_detail(application_id: str, admin: dict = Depends(require_admin)):
+    a = store.applications.get(application_id)
+    if not a:
+        raise HTTPException(status_code=404, detail="Application not found")
+    return _serialize_admin_application(a, include_resume=True)
 
 
 @router.patch("/applications/{application_id}/status")
@@ -832,11 +970,31 @@ async def admin_delete_application(application_id: str, admin: dict = Depends(re
     return {"message": "Application deleted successfully"}
 
 
-@router.get("/resumes")
-async def get_all_resumes_admin(admin: dict = Depends(require_admin)):
-    """Returns all real saved resumes (from Resume Builder / profile + any unlinked application resume snapshots)."""
+def _slim_avatar(avatar: Any) -> Optional[str]:
+    if not isinstance(avatar, str) or not avatar:
+        return None
+    if avatar.startswith("data:") and len(avatar) > 2048:
+        return None
+    return avatar
+
+
+def _slim_resume_data(r_data: Any) -> Dict[str, Any]:
+    if not isinstance(r_data, dict):
+        return {}
+    return {
+        "full_name": r_data.get("full_name"),
+        "email": r_data.get("email"),
+        "phone": r_data.get("phone"),
+        "location": r_data.get("location"),
+        "headline": r_data.get("headline"),
+        "professional_summary": (r_data.get("professional_summary") or "")[:180] or None,
+        "skills": list(r_data.get("skills") or [])[:6],
+    }
+
+
+def _collect_admin_resumes() -> List[Dict[str, Any]]:
     now = datetime.now(timezone.utc)
-    items = []
+    items: List[Dict[str, Any]] = []
     seen_ids = set()
 
     for r in store.resumes.values():
@@ -876,7 +1034,60 @@ async def get_all_resumes_admin(admin: dict = Depends(require_admin)):
             })
 
     items.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
-    return {"resumes": items, "total": len(items)}
+    return items
+
+
+@router.get("/resumes")
+async def get_all_resumes_admin(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    source_type: Optional[str] = None,
+    q: Optional[str] = None,
+    include_data: bool = Query(False),
+    admin: dict = Depends(require_admin),
+):
+    """Returns paginated saved resumes (with slim metadata by default; full data via /admin/resumes/{id})."""
+    all_items = _collect_admin_resumes()
+    summary = {
+        "total_all": len(all_items),
+        "ai_scan_count": sum(1 for r in all_items if r.get("source_type") in ("photo_ai", "ai_image")),
+        "builder_count": sum(1 for r in all_items if r.get("source_type") == "manual"),
+        "application_count": sum(1 for r in all_items if r.get("source_type") == "application"),
+    }
+
+    q_clean = (q or "").strip().lower()
+    filtered = []
+    for item in all_items:
+        if source_type and source_type != "all":
+            if source_type == "ai":
+                if item.get("source_type") not in ("photo_ai", "ai_image"):
+                    continue
+            elif item.get("source_type") != source_type:
+                continue
+        if q_clean:
+            d = item.get("data") or {}
+            hay = f"{item.get('title') or ''} {item.get('owner_name') or ''} {item.get('owner_email') or ''} {item.get('location') or ''} {d.get('full_name') or ''}".lower()
+            if q_clean not in hay:
+                continue
+        if include_data:
+            filtered.append(item)
+        else:
+            slim = item.copy()
+            slim["owner_avatar"] = _slim_avatar(slim.get("owner_avatar"))
+            slim["data"] = _slim_resume_data(slim.get("data"))
+            filtered.append(slim)
+
+    paged, meta = paginate_items(filtered, page, limit)
+    return {"resumes": paged, "summary": summary, **meta}
+
+
+@router.get("/resumes/{resume_id}")
+async def get_admin_resume_detail(resume_id: str, admin: dict = Depends(require_admin)):
+    all_items = _collect_admin_resumes()
+    found = next((item for item in all_items if item.get("id") == resume_id), None)
+    if not found:
+        raise HTTPException(status_code=404, detail="Resume not found")
+    return found
 
 
 @router.patch("/resumes/{resume_id}")
@@ -973,19 +1184,34 @@ async def admin_send_test_email(
 
 
 @router.get("/audit-logs")
-async def get_audit_logs(admin: dict = Depends(require_admin)):
+async def get_audit_logs(
+    page: int = Query(1, ge=1),
+    limit: int = Query(25, ge=1, le=100),
+    admin: dict = Depends(require_admin),
+):
     now = datetime.now(timezone.utc)
     logs = store.audit_logs.copy()
     logs.sort(key=lambda x: _parse_dt(x.get("timestamp")) or now, reverse=True)
-    return {"logs": logs, "total": len(logs)}
+    paged, meta = paginate_items(logs, page, limit)
+    return {"logs": paged, **meta}
 
 
 @router.get("/job-requests")
-async def get_admin_job_requests(admin: dict = Depends(require_admin)):
-    """List all employer update requests, job reports, and contact inquiries."""
+async def get_admin_job_requests(
+    status: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    admin: dict = Depends(require_admin),
+):
+    """List employer update requests, job reports, and contact inquiries (paginated)."""
     now = datetime.now(timezone.utc)
     items = []
+    pending_count = 0
     for r in store.job_requests:
+        if r.get("status") == "pending":
+            pending_count += 1
+        if status and status != "all" and r.get("status") != status:
+            continue
         r_copy = r.copy()
         job = store.jobs.get(r.get("job_id") or "")
         if job:
@@ -994,8 +1220,8 @@ async def get_admin_job_requests(admin: dict = Depends(require_admin)):
             r_copy["company"] = job.get("company") or r_copy.get("company")
         items.append(r_copy)
     items.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
-    pending_count = sum(1 for x in items if x.get("status") == "pending")
-    return {"requests": items, "total": len(items), "pending_count": pending_count}
+    paged, meta = paginate_items(items, page, limit)
+    return {"requests": paged, "pending_count": pending_count, **meta}
 
 
 @router.patch("/job-requests/{req_id}")

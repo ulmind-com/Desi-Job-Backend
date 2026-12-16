@@ -12,6 +12,7 @@ import httpx
 from fastapi import Request
 
 from app.core.config import settings
+from app.core.pagination import paginate_items
 from app.services.seed_service import store
 
 logger = logging.getLogger(__name__)
@@ -104,9 +105,9 @@ def _parse_dt(val: Any) -> Optional[datetime]:
 def _throttled_save(force: bool = False) -> None:
     global _LAST_PERSIST_TS
     now_ts = time.time()
-    if force or (now_ts - _LAST_PERSIST_TS) >= 15.0:
+    if force or (now_ts - _LAST_PERSIST_TS) >= 45.0:
         _LAST_PERSIST_TS = now_ts
-        store.save_state()
+        store.save_state(immediate=force)
 
 
 def extract_client_ip(request: Request) -> str:
@@ -681,11 +682,7 @@ async def record_telemetry_event(
 
     geo, needs_lookup = get_cached_geo(ip, cf_country)
     if needs_lookup:
-        if source == "frontend":
-            # Fast non-blocking lookup on first visit so Country/City/ISP appear immediately
-            geo = await _fetch_and_cache_geo(ip, cf_country)
-        else:
-            schedule_geo_resolution(ip, cf_country)
+        schedule_geo_resolution(ip, cf_country)
 
     user_id = user_payload.get("sub") if user_payload else None
     sid = user_payload.get("sid") if user_payload else None
@@ -886,7 +883,7 @@ async def record_telemetry_event(
                 visits["recent"] = recent[-200:]
 
     _prune_visitor_profiles()
-    _throttled_save(force=is_new_profile or risk["is_suspicious"] or event_type != "heartbeat")
+    _throttled_save(force=bool(risk["is_suspicious"]))
 
     return {
         "visitor_id": visitor_key,
@@ -981,15 +978,60 @@ async def record_cookie_consent(
     }
 
 
-def build_admin_traffic_intelligence() -> Dict[str, Any]:
+def get_visitor_telemetry_detail(visitor_id: str) -> Optional[Dict[str, Any]]:
+    prof = store.visitor_profiles.get(visitor_id)
+    if not prof:
+        return None
+    now = _now()
+    last_dt = _parse_dt(prof.get("last_seen_at"))
+    seconds_ago = max(0, int((now - last_dt).total_seconds())) if last_dt else 999999
+    is_live = seconds_ago <= LIVE_WINDOW_SECONDS
+    status = (
+        "active_now" if seconds_ago <= RECENT_ACTIVE_SECONDS
+        else "live" if is_live
+        else "idle" if seconds_ago <= 1800
+        else "offline"
+    )
+    sid = prof.get("session_id")
+    sess = store.sessions.get(sid) if sid else None
+    session_active = bool(sess and sess.get("active"))
+    idle_seconds_left = 0
+    if sess and session_active:
+        exp_dt = _parse_dt(sess.get("expires_idle_at"))
+        if exp_dt:
+            idle_seconds_left = max(0, int((exp_dt - now).total_seconds()))
+    return {
+        **prof,
+        "visited_pages": list(prof.get("visited_pages") or []),
+        "visited_pages_count": len(prof.get("visited_pages") or []),
+        "is_live": is_live,
+        "seconds_since_last_seen": seconds_ago,
+        "presence_status": status,
+        "session_active": session_active,
+        "idle_logoff_seconds_left": idle_seconds_left,
+        "is_ip_blocked": prof.get("ip") in store.blocked_ips,
+    }
+
+
+def build_admin_traffic_intelligence(
+    visitor_page: int = 1,
+    visitor_limit: int = 25,
+    visitor_filter: str = "all",
+    q: str = "",
+    session_page: int = 1,
+    session_limit: int = 25,
+    consent_page: int = 1,
+    consent_limit: int = 25,
+    include_visited_pages: bool = False,
+) -> Dict[str, Any]:
     """
     Aggregate full real-time visitor telemetry, geo/ISP stats, bots, suspicious threats,
-    active sessions with 30-min idle countdown, and Force Logoff controls.
+    active sessions with 30-min idle countdown, and Force Logoff controls (paginated).
     """
     now = _now()
     sweep_idle_sessions(now)
 
-    visitors_out: List[Dict[str, Any]] = []
+    visitors_all: List[Dict[str, Any]] = []
     live_count = 0
     active_human_count = 0
     bot_count = 0
@@ -998,6 +1040,9 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
     city_counts: Dict[str, int] = defaultdict(int)
     isp_counts: Dict[str, int] = defaultdict(int)
     page_counts: Dict[str, int] = defaultdict(int)
+
+    q_clean = (q or "").strip().lower()
+    v_filter = (visitor_filter or "all").strip().lower()
 
     for prof in store.visitor_profiles.values():
         last_dt = _parse_dt(prof.get("last_seen_at"))
@@ -1010,7 +1055,6 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             else "offline"
         )
 
-        # Resolve latest session state if logged in
         sid = prof.get("session_id")
         sess = store.sessions.get(sid) if sid else None
         session_active = bool(sess and sess.get("active"))
@@ -1038,15 +1082,49 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             city_counts[f"{city_name}, {prof.get('country_code') or c_name}"] += 1
         if isp_name not in ("Unknown", "Resolving..."):
             isp_counts[isp_name] += 1
-        for vp in prof.get("visited_pages") or []:
+        trail = prof.get("visited_pages") or []
+        for vp in trail:
             p = vp.get("path")
             if p:
                 page_counts[p] += 1
 
-        slim_trail = (prof.get("visited_pages") or [])[-10:]
-        visitors_out.append({
+        # Apply filter & search before pagination
+        if v_filter == "live" and not is_live:
+            continue
+        if v_filter == "logged_in" and not prof.get("user_id"):
+            continue
+        if v_filter == "suspicious" and not prof.get("is_suspicious"):
+            continue
+        if v_filter == "bot" and not prof.get("is_bot"):
+            continue
+        if v_filter == "human" and (prof.get("is_bot") or prof.get("is_suspicious")):
+            continue
+
+        if q_clean:
+            hay = " ".join(
+                str(x)
+                for x in [
+                    prof.get("ip"),
+                    prof.get("country"),
+                    prof.get("city"),
+                    prof.get("isp"),
+                    prof.get("user_name"),
+                    prof.get("user_email"),
+                    prof.get("current_path"),
+                    prof.get("browser"),
+                    prof.get("bot_name"),
+                    *(prof.get("threat_flags") or []),
+                ]
+                if x
+            ).lower()
+            if q_clean not in hay:
+                continue
+
+        slim_trail = trail[-10:] if include_visited_pages else trail[-3:]
+        visitors_all.append({
             **prof,
             "visited_pages": slim_trail,
+            "visited_pages_count": len(trail),
             "is_live": is_live,
             "seconds_since_last_seen": seconds_ago,
             "presence_status": status,
@@ -1055,10 +1133,11 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             "is_ip_blocked": prof.get("ip") in store.blocked_ips,
         })
 
-    visitors_out.sort(key=lambda x: _parse_dt(x.get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    visitors_all.sort(key=lambda x: _parse_dt(x.get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    paged_visitors, visitors_meta = paginate_items(visitors_all, visitor_page, visitor_limit)
 
     # Sessions list (active & recently terminated/expired)
-    sessions_out: List[Dict[str, Any]] = []
+    sessions_all: List[Dict[str, Any]] = []
     active_sessions_count = 0
     for sess in store.sessions.values():
         is_act = bool(sess.get("active"))
@@ -1068,15 +1147,32 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             exp_dt = _parse_dt(sess.get("expires_idle_at"))
             if exp_dt:
                 idle_left = max(0, int((exp_dt - now).total_seconds()))
-        sessions_out.append({
+        if q_clean:
+            s_hay = " ".join(
+                str(x)
+                for x in [
+                    sess.get("user_name"),
+                    sess.get("user_email"),
+                    sess.get("ip"),
+                    sess.get("country"),
+                    sess.get("city"),
+                    sess.get("isp"),
+                    sess.get("terminated_reason"),
+                ]
+                if x
+            ).lower()
+            if q_clean not in s_hay:
+                continue
+        sessions_all.append({
             **sess,
             "idle_logoff_seconds_left": idle_left,
             "timeout_minutes": settings.SESSION_IDLE_TIMEOUT_MINUTES,
         })
-    sessions_out.sort(
+    sessions_all.sort(
         key=lambda x: (1 if x.get("active") else 0, _parse_dt(x.get("last_activity_at")) or datetime.min.replace(tzinfo=timezone.utc)),
         reverse=True,
     )
+    paged_sessions, sessions_meta = paginate_items(sessions_all, session_page, session_limit)
 
     def _top_list(d: Dict[str, int], limit: int = 8) -> List[Dict[str, Any]]:
         return [{"name": k, "count": v} for k, v in sorted(d.items(), key=lambda kv: -kv[1])[:limit]]
@@ -1090,9 +1186,13 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
         else:
             cookie_stats["pending"] += 1
 
+    consents_all = list(reversed(store.cookie_consents))
+    paged_consents, consents_meta = paginate_items(consents_all, consent_page, consent_limit)
+
     return {
         "summary": {
-            "total_tracked_visitors": len(visitors_out),
+            "total_tracked_visitors": len(store.visitor_profiles),
+            "filtered_visitors": len(visitors_all),
             "live_visitors": live_count,
             "live_humans": active_human_count,
             "bot_visitors": bot_count,
@@ -1104,10 +1204,13 @@ def build_admin_traffic_intelligence() -> Dict[str, Any]:
             "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
         },
         "cookie_stats": cookie_stats,
-        "cookie_consents": list(reversed(store.cookie_consents[-100:])),
+        "cookie_consents": paged_consents,
+        "consents_pagination": consents_meta,
         "cookie_config": get_cookie_config(),
-        "visitors": visitors_out[:100],
-        "sessions": sessions_out[:80],
+        "visitors": paged_visitors,
+        "visitors_pagination": visitors_meta,
+        "sessions": paged_sessions,
+        "sessions_pagination": sessions_meta,
         "blocked_ips": list(store.blocked_ips.values()),
         "top_countries": _top_list(country_counts),
         "top_cities": _top_list(city_counts),

@@ -2,6 +2,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import time
 import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -182,8 +183,14 @@ class InMemoryStore:
         self.conversations: Dict[str, Dict[str, Any]] = {}
         self.chat_messages: Dict[str, List[Dict[str, Any]]] = {}
         self.initialized = False
+        self._last_file_save_ts: float = 0.0
+        self._mongo_dirty: bool = False
+        self._mongo_sync_task: Optional[asyncio.Task] = None
+        self.catalog_version: int = 1
 
     def export_state(self) -> Dict[str, Any]:
+        if len(self.audit_logs) > 1000:
+            self.audit_logs = self.audit_logs[-1000:]
         return _serialize_value({
             "users": self.users,
             "categories": self.categories,
@@ -241,9 +248,7 @@ class InMemoryStore:
         self.chat_messages = _deserialize_value(raw.get("chat_messages", {}))
         return True
 
-    def save_state(self) -> None:
-        """Persist current store state to JSON file and schedule MongoDB sync if connected."""
-        payload = self.export_state()
+    def _write_state_file(self, payload: Dict[str, Any]) -> None:
         try:
             STORE_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
             tmp = STORE_FILE_PATH.with_suffix(".tmp")
@@ -252,12 +257,53 @@ class InMemoryStore:
         except Exception as e:
             logger.warning(f"Could not write {STORE_FILE_PATH}: {e}")
 
+    async def _coalesced_mongo_sync(self, delay_seconds: float = 0.0) -> None:
+        try:
+            if delay_seconds > 0:
+                await asyncio.sleep(delay_seconds)
+            while self._mongo_dirty:
+                self._mongo_dirty = False
+                payload = self.export_state()
+                self._write_state_file(payload)
+                self._last_file_save_ts = time.monotonic()
+                await self.save_to_mongo(payload)
+        finally:
+            self._mongo_sync_task = None
+            if self._mongo_dirty and db_manager.is_connected and db_manager.db is not None:
+                try:
+                    loop = asyncio.get_running_loop()
+                    self._mongo_sync_task = loop.create_task(self._coalesced_mongo_sync(5.0))
+                except RuntimeError:
+                    pass
+
+    def save_state(self, immediate: bool = True, bump_catalog: bool = False) -> None:
+        """Persist current store state to JSON file and schedule coalesced MongoDB sync."""
+        if bump_catalog:
+            self.catalog_version += 1
+
+        now_mono = time.monotonic()
+        if not immediate and (now_mono - self._last_file_save_ts) < 45.0:
+            self._mongo_dirty = True
+            if self._mongo_sync_task is None:
+                try:
+                    loop = asyncio.get_running_loop()
+                    self._mongo_sync_task = loop.create_task(self._coalesced_mongo_sync(45.0))
+                except RuntimeError:
+                    pass
+            return
+
+        payload = self.export_state()
+        self._write_state_file(payload)
+        self._last_file_save_ts = now_mono
+
         if db_manager.is_connected and db_manager.db is not None:
-            try:
-                loop = asyncio.get_running_loop()
-                loop.create_task(self.save_to_mongo(payload))
-            except RuntimeError:
-                pass
+            self._mongo_dirty = True
+            if self._mongo_sync_task is None:
+                try:
+                    loop = asyncio.get_running_loop()
+                    self._mongo_sync_task = loop.create_task(self._coalesced_mongo_sync(0.5 if immediate else 15.0))
+                except RuntimeError:
+                    pass
 
     def load_state_from_file(self) -> bool:
         if not STORE_FILE_PATH.exists():

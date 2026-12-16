@@ -1,9 +1,10 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, EmailStr, Field
 from app.schemas.notification import NotificationOut, NotificationMarkRead
+from app.core.pagination import paginate_items
 from app.core.security import require_auth, get_optional_user_payload
 from app.services.seed_service import store
 from app.services.email_service import trigger_email_background, _simple_html
@@ -72,11 +73,16 @@ async def submit_contact_message(
     return {"message": "Thanks! Your message has been sent to the Desi Jobs Admin team.", "request": record}
 
 @router.get("")
-async def get_my_notifications(user: dict = Depends(require_auth)):
+async def get_my_notifications(
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    user: dict = Depends(require_auth),
+):
     user_id = user.get("sub")
     notifs = [n for n in store.notifications.values() if n["user_id"] == user_id]
     notifs.sort(key=lambda x: x["created_at"], reverse=True)
-    return notifs
+    paged, meta = paginate_items(notifs, page, limit)
+    return {"items": paged, **meta}
 
 @router.get("/unread-count")
 async def get_unread_count(user: dict = Depends(require_auth)):
