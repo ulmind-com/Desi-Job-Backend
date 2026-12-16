@@ -60,7 +60,7 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
     q = ensure_quota_record(user)
     if _refresh_cooldown_if_expired(q, now):
-        store.save_state()
+        store.save_state(immediate=False, scope="core")
 
     cooldown_dt = _parse_iso(q.get("cooldown_until"))
     seconds_remaining = 0
@@ -145,11 +145,11 @@ def access_job_for_user(
             ).isoformat()
 
         job["views_count"] = int(job.get("views_count", 0)) + 1
-        store.save_state()
+        store.save_state(immediate=False, scope="core")
         return True, False, build_quota_payload(user)
 
     if changed:
-        store.save_state()
+        store.save_state(immediate=False, scope="core")
     return False, False, build_quota_payload(user)
 
 
@@ -172,7 +172,7 @@ def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker")
 
     if page <= max_page:
         if changed:
-            store.save_state()
+            store.save_state(immediate=False, scope="core")
         return True, build_quota_payload(user)
 
     # Start 24-hour cooldown timer if not already running
@@ -183,7 +183,7 @@ def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker")
         changed = True
 
     if changed:
-        store.save_state()
+        store.save_state(immediate=False, scope="core")
     return False, build_quota_payload(user)
 
 
@@ -197,7 +197,7 @@ def record_pending_stripe_session(user_id: str, session_id: str, pending_job_id:
         "pending_job_id": pending_job_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    store.save_state()
+    store.save_state(immediate=True, scope="core")
 
 
 def grant_paid_batch(
@@ -227,5 +227,5 @@ def grant_paid_batch(
         "amount_cents": amount_cents,
         "credited_at": datetime.now(timezone.utc).isoformat(),
     }
-    store.save_state()
+    store.save_state(immediate=True, scope="core")
     return True, build_quota_payload(user)

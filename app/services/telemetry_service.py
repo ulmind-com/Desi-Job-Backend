@@ -25,8 +25,8 @@ _SESSION_VISIT_TRACKER: Dict[str, float] = {}
 _GEO_INFLIGHT: set[str] = set()
 _LAST_PERSIST_TS: float = 0.0
 
-MAX_VISITOR_PROFILES = 600
-MAX_SESSIONS = 800
+MAX_VISITOR_PROFILES = 300
+MAX_SESSIONS = 300
 VISIT_SESSION_GAP_SECONDS = 1800  # 30 minutes = 1 visit session (page-to-page browsing does not inflate count)
 LIVE_WINDOW_SECONDS = 300       # 5 minutes = Live traffic
 RECENT_ACTIVE_SECONDS = 60      # < 1 minute = Active right now
@@ -105,9 +105,9 @@ def _parse_dt(val: Any) -> Optional[datetime]:
 def _throttled_save(force: bool = False) -> None:
     global _LAST_PERSIST_TS
     now_ts = time.time()
-    if force or (now_ts - _LAST_PERSIST_TS) >= 45.0:
+    if force or (now_ts - _LAST_PERSIST_TS) >= 120.0:
         _LAST_PERSIST_TS = now_ts
-        store.save_state(immediate=force)
+        store.save_state(immediate=force, scope="telemetry")
 
 
 def extract_client_ip(request: Request) -> str:
@@ -301,9 +301,9 @@ async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
                     pass
 
         if geo:
-            # Cap geo cache cleanly at 1500 IPs
-            if len(store.ip_geo_cache) > 1500:
-                oldest_keys = list(store.ip_geo_cache.keys())[:300]
+            # Cap geo cache cleanly at 500 IPs
+            if len(store.ip_geo_cache) > 500:
+                oldest_keys = list(store.ip_geo_cache.keys())[:100]
                 for k in oldest_keys:
                     store.ip_geo_cache.pop(k, None)
             store.ip_geo_cache[ip] = geo
@@ -545,7 +545,7 @@ def create_user_session(
     }
     store.sessions[session_id] = sess
     _prune_sessions()
-    _throttled_save(force=True)
+    _throttled_save(force=False)
     return session_id
 
 
@@ -801,8 +801,8 @@ async def record_telemetry_event(
                 "referrer": (referrer or "")[:200] or None,
                 "timestamp": now.isoformat(),
             })
-            if len(trail) > 40:
-                profile["visited_pages"] = trail[-40:]
+            if len(trail) > 15:
+                profile["visited_pages"] = trail[-15:]
         else:
             trail[-1]["timestamp"] = now.isoformat()
 

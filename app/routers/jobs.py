@@ -129,7 +129,17 @@ async def list_jobs(
     total = len(results)
     total_pages = max(1, (total + limit - 1) // limit)
     start_idx = (page - 1) * limit
-    paged_items = results[start_idx:start_idx + limit]
+    paged_items = [
+        {
+            **j,
+            "description": (j.get("description") or "")[:300],
+            "responsibilities": [],
+            "requirements": [],
+            "benefits": [],
+            "skills": list(j.get("skills") or [])[:8],
+        }
+        for j in results[start_idx:start_idx + limit]
+    ]
 
     return {
         "items": paged_items,
@@ -172,7 +182,7 @@ async def list_jobs_seo_index(
             "company_logo": j.get("company_logo"),
             "category": j.get("category"),
             "category_id": j.get("category_id"),
-            "description": (j.get("description") or "")[:200],
+            "description": (j.get("description") or "")[:180],
             "skills": list(j.get("skills") or [])[:6],
             "location": j.get("location"),
             "country": j.get("country", "USA"),

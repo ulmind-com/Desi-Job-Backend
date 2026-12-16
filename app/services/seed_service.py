@@ -184,13 +184,14 @@ class InMemoryStore:
         self.chat_messages: Dict[str, List[Dict[str, Any]]] = {}
         self.initialized = False
         self._last_file_save_ts: float = 0.0
-        self._mongo_dirty: bool = False
-        self._mongo_sync_task: Optional[asyncio.Task] = None
+        self._core_dirty: bool = False
+        self._telemetry_dirty: bool = False
+        self._core_sync_task: Optional[asyncio.Task] = None
+        self._telemetry_sync_task: Optional[asyncio.Task] = None
+        self._closing: bool = False
         self.catalog_version: int = 1
 
-    def export_state(self) -> Dict[str, Any]:
-        if len(self.audit_logs) > 1000:
-            self.audit_logs = self.audit_logs[-1000:]
+    def export_core_state(self) -> Dict[str, Any]:
         return _serialize_value({
             "users": self.users,
             "categories": self.categories,
@@ -198,18 +199,30 @@ class InMemoryStore:
             "applications": self.applications,
             "resumes": self.resumes,
             "notifications": self.notifications,
-            "audit_logs": self.audit_logs,
-            "visits": self.visits,
-            "visitor_profiles": self.visitor_profiles,
-            "sessions": self.sessions,
-            "ip_geo_cache": self.ip_geo_cache,
             "blocked_ips": self.blocked_ips,
-            "cookie_consents": self.cookie_consents,
             "cookie_config": self.cookie_config,
             "job_requests": self.job_requests,
             "conversations": self.conversations,
             "chat_messages": self.chat_messages,
         })
+
+    def export_telemetry_state(self) -> Dict[str, Any]:
+        if len(self.audit_logs) > 500:
+            self.audit_logs = self.audit_logs[-500:]
+        return _serialize_value({
+            "audit_logs": self.audit_logs,
+            "visits": self.visits,
+            "visitor_profiles": self.visitor_profiles,
+            "sessions": self.sessions,
+            "ip_geo_cache": self.ip_geo_cache,
+            "cookie_consents": self.cookie_consents,
+        })
+
+    def export_state(self) -> Dict[str, Any]:
+        return {
+            **self.export_core_state(),
+            **self.export_telemetry_state(),
+        }
 
     def import_state(self, raw: Dict[str, Any]) -> bool:
         if not isinstance(raw, dict) or not raw.get("users"):
@@ -257,53 +270,81 @@ class InMemoryStore:
         except Exception as e:
             logger.warning(f"Could not write {STORE_FILE_PATH}: {e}")
 
-    async def _coalesced_mongo_sync(self, delay_seconds: float = 0.0) -> None:
+    async def _coalesced_channel_sync(self, channel: str, delay_seconds: float = 0.0) -> None:
+        dirty_attr = "_core_dirty" if channel == "core" else "_telemetry_dirty"
+        task_attr = "_core_sync_task" if channel == "core" else "_telemetry_sync_task"
         try:
             if delay_seconds > 0:
                 await asyncio.sleep(delay_seconds)
-            while self._mongo_dirty:
-                self._mongo_dirty = False
-                payload = self.export_state()
-                self._write_state_file(payload)
-                self._last_file_save_ts = time.monotonic()
-                await self.save_to_mongo(payload)
+            while getattr(self, dirty_attr):
+                setattr(self, dirty_attr, False)
+                if (time.monotonic() - self._last_file_save_ts) >= 30.0 or channel == "core":
+                    self._write_state_file(self.export_state())
+                    self._last_file_save_ts = time.monotonic()
+                await self.save_to_mongo(scope=channel)
         finally:
-            self._mongo_sync_task = None
-            if self._mongo_dirty and db_manager.is_connected and db_manager.db is not None:
-                try:
-                    loop = asyncio.get_running_loop()
-                    self._mongo_sync_task = loop.create_task(self._coalesced_mongo_sync(5.0))
-                except RuntimeError:
-                    pass
+            setattr(self, task_attr, None)
+            if not self._closing and getattr(self, dirty_attr) and db_manager.is_connected and db_manager.db is not None:
+                self._schedule_mongo_sync(channel, 5.0 if channel == "core" else 30.0)
 
-    def save_state(self, immediate: bool = True, bump_catalog: bool = False) -> None:
-        """Persist current store state to JSON file and schedule coalesced MongoDB sync."""
+    def _schedule_mongo_sync(self, channel: str, delay_seconds: float) -> None:
+        if self._closing or not db_manager.is_connected or db_manager.db is None:
+            return
+        task_attr = "_core_sync_task" if channel == "core" else "_telemetry_sync_task"
+        if getattr(self, task_attr) is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            setattr(self, task_attr, loop.create_task(self._coalesced_channel_sync(channel, delay_seconds)))
+        except RuntimeError:
+            pass
+
+    async def flush_pending_syncs(self) -> None:
+        """Cancel background debounce timers and flush any dirty core/telemetry state before shutdown."""
+        self._closing = True
+        for attr in ("_core_sync_task", "_telemetry_sync_task"):
+            task = getattr(self, attr)
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+            setattr(self, attr, None)
+
+        flush_core = self._core_dirty
+        flush_tel = self._telemetry_dirty
+        self._core_dirty = False
+        self._telemetry_dirty = False
+        if flush_core or flush_tel:
+            self._write_state_file(self.export_state())
+            scope = "all" if (flush_core and flush_tel) else ("core" if flush_core else "telemetry")
+            await self.save_to_mongo(scope=scope)
+
+    def save_state(self, immediate: bool = True, bump_catalog: bool = False, scope: str = "all") -> None:
+        """Persist current store state to JSON file and schedule coalesced MongoDB sync by scope."""
         if bump_catalog:
             self.catalog_version += 1
 
+        sync_core = scope in ("core", "all")
+        sync_telemetry = scope in ("telemetry", "all")
         now_mono = time.monotonic()
-        if not immediate and (now_mono - self._last_file_save_ts) < 45.0:
-            self._mongo_dirty = True
-            if self._mongo_sync_task is None:
-                try:
-                    loop = asyncio.get_running_loop()
-                    self._mongo_sync_task = loop.create_task(self._coalesced_mongo_sync(45.0))
-                except RuntimeError:
-                    pass
-            return
 
-        payload = self.export_state()
-        self._write_state_file(payload)
-        self._last_file_save_ts = now_mono
+        if immediate:
+            self._write_state_file(self.export_state())
+            self._last_file_save_ts = now_mono
+        elif (now_mono - self._last_file_save_ts) >= 45.0:
+            self._write_state_file(self.export_state())
+            self._last_file_save_ts = now_mono
 
-        if db_manager.is_connected and db_manager.db is not None:
-            self._mongo_dirty = True
-            if self._mongo_sync_task is None:
-                try:
-                    loop = asyncio.get_running_loop()
-                    self._mongo_sync_task = loop.create_task(self._coalesced_mongo_sync(0.5 if immediate else 15.0))
-                except RuntimeError:
-                    pass
+        if sync_core:
+            self._core_dirty = True
+            self._schedule_mongo_sync("core", 0.5 if immediate else 15.0)
+        if sync_telemetry:
+            self._telemetry_dirty = True
+            self._schedule_mongo_sync("telemetry", 2.0 if immediate else 120.0)
 
     def load_state_from_file(self) -> bool:
         if not STORE_FILE_PATH.exists():
@@ -315,33 +356,49 @@ class InMemoryStore:
             logger.warning(f"Could not read {STORE_FILE_PATH}: {e}")
             return False
 
-    async def save_to_mongo(self, payload: Optional[Dict[str, Any]] = None) -> None:
+    async def save_to_mongo(self, payload: Optional[Dict[str, Any]] = None, scope: str = "all") -> None:
         if not db_manager.is_connected or db_manager.db is None:
             return
+        now_iso = datetime.now(timezone.utc).isoformat()
         try:
-            doc = payload if payload is not None else self.export_state()
-            await db_manager.db.app_state.replace_one(
-                {"_id": "primary"},
-                {"_id": "primary", "state": doc, "updated_at": datetime.now(timezone.utc).isoformat()},
-                upsert=True,
-            )
+            if scope in ("core", "all"):
+                core_doc = payload if (payload is not None and scope == "core") else self.export_core_state()
+                await db_manager.db.app_state.replace_one(
+                    {"_id": "primary"},
+                    {"_id": "primary", "state": core_doc, "updated_at": now_iso},
+                    upsert=True,
+                )
+            if scope in ("telemetry", "all"):
+                tel_doc = payload if (payload is not None and scope == "telemetry") else self.export_telemetry_state()
+                await db_manager.db.app_state.replace_one(
+                    {"_id": "telemetry"},
+                    {"_id": "telemetry", "state": tel_doc, "updated_at": now_iso},
+                    upsert=True,
+                )
         except Exception as e:
-            logger.warning(f"Failed saving store state to MongoDB: {e}")
+            logger.warning(f"Failed saving store state ({scope}) to MongoDB: {e}")
 
     async def load_from_mongo(self) -> None:
+        self._closing = False
         if not db_manager.is_connected or db_manager.db is None:
             return
         try:
-            doc = await db_manager.db.app_state.find_one({"_id": "primary"})
-            if doc and isinstance(doc.get("state"), dict):
-                had_migration = not bool((doc["state"].get("visits") or {}).get("session_dedup_v2"))
-                self.import_state(doc["state"])
+            doc_primary = await db_manager.db.app_state.find_one({"_id": "primary"})
+            doc_telemetry = await db_manager.db.app_state.find_one({"_id": "telemetry"})
+            if doc_primary and isinstance(doc_primary.get("state"), dict):
+                merged_state = dict(doc_primary["state"])
+                telemetry_keys = ("visitor_profiles", "sessions", "ip_geo_cache", "visits", "cookie_consents", "audit_logs")
+                had_legacy_telemetry_in_primary = any(k in merged_state for k in telemetry_keys)
+                if doc_telemetry and isinstance(doc_telemetry.get("state"), dict):
+                    merged_state.update(doc_telemetry["state"])
+                had_migration = not bool((merged_state.get("visits") or {}).get("session_dedup_v2"))
+                self.import_state(merged_state)
                 logger.info("Restored store state from MongoDB.")
-                if had_migration:
-                    await self.save_to_mongo()
-                    logger.info("Reconciled historical visit counts to deduplicated sessions in MongoDB.")
+                if had_migration or doc_telemetry is None or had_legacy_telemetry_in_primary:
+                    await self.save_to_mongo(scope="all")
+                    logger.info("Migrated MongoDB state into split primary/telemetry documents.")
             else:
-                await self.save_to_mongo()
+                await self.save_to_mongo(scope="all")
         except Exception as e:
             logger.warning(f"Failed loading store state from MongoDB: {e}")
 

@@ -41,6 +41,7 @@ async def lifespan(app: FastAPI):
     yield
     
     logger.info("Shutting down Desi Jobs Backend...")
+    await store.flush_pending_syncs()
     await db_manager.close()
 
 app = FastAPI(
