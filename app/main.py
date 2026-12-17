@@ -76,13 +76,14 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         return await call_next(request)
 
     ip = extract_client_ip(request)
+    is_edge_ssr = request.headers.get("x-edge-ssr") == "1" and method == "GET"
     auth_hdr = request.headers.get("authorization") or ""
     user_payload = None
     if auth_hdr.lower().startswith("bearer "):
         user_payload = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
 
-    # Enforce IP blacklist unless authenticated admin is managing the console
-    if ip in store.blocked_ips and not (user_payload and user_payload.get("role") in ("admin", "super_admin")):
+    # Enforce IP blacklist unless authenticated admin or internal Cloudflare Edge SSR
+    if not is_edge_ssr and ip in store.blocked_ips and not (user_payload and user_payload.get("role") in ("admin", "super_admin")):
         try:
             await record_telemetry_event(
                 request=request,
@@ -111,16 +112,18 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         elif path == "/api/v1/analytics/cookie-config":
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
         elif path == "/api/v1/jobs/seo-index":
-            response.headers["Cache-Control"] = "public, max-age=180, s-maxage=300, stale-while-revalidate=900"
+            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
         elif path.startswith("/api/v1/jobs") and not path.startswith("/api/v1/jobs/my"):
-            response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=600"
+            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=600, stale-while-revalidate=1800"
 
-    # Record direct API/bot/scraper/probe traffic (skip benign admin polling and high-frequency static/config reads)
-    is_benign_public_config = method == "GET" and response.status_code in (200, 304) and path.startswith(
-        ("/api/v1/content", "/api/v1/locations", "/api/v1/analytics/cookie-config", "/api/v1/categories")
+    # Record direct API/bot/scraper/probe traffic (skip Edge SSR, benign public reads, and admin polling)
+    is_benign_public_read = method == "GET" and response.status_code in (200, 304) and (
+        path.startswith(("/api/v1/content", "/api/v1/locations", "/api/v1/analytics/cookie-config", "/api/v1/categories"))
+        or ((path == "/api/v1/jobs" or path.startswith("/api/v1/jobs/")) and not path.startswith("/api/v1/jobs/my"))
     )
     if (
-        not is_benign_public_config
+        not is_edge_ssr
+        and not is_benign_public_read
         and not path.startswith("/api/v1/analytics/visit")
         and (not path.startswith("/api/v1/admin") or response.status_code in (401, 403))
     ):

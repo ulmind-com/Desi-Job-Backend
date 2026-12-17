@@ -25,8 +25,8 @@ _SESSION_VISIT_TRACKER: Dict[str, float] = {}
 _GEO_INFLIGHT: set[str] = set()
 _LAST_PERSIST_TS: float = 0.0
 
-MAX_VISITOR_PROFILES = 300
-MAX_SESSIONS = 300
+MAX_VISITOR_PROFILES = 120
+MAX_SESSIONS = 150
 VISIT_SESSION_GAP_SECONDS = 1800  # 30 minutes = 1 visit session (page-to-page browsing does not inflate count)
 LIVE_WINDOW_SECONDS = 300       # 5 minutes = Live traffic
 RECENT_ACTIVE_SECONDS = 60      # < 1 minute = Active right now
@@ -105,7 +105,7 @@ def _parse_dt(val: Any) -> Optional[datetime]:
 def _throttled_save(force: bool = False) -> None:
     global _LAST_PERSIST_TS
     now_ts = time.time()
-    if force or (now_ts - _LAST_PERSIST_TS) >= 120.0:
+    if force or (now_ts - _LAST_PERSIST_TS) >= 300.0:
         _LAST_PERSIST_TS = now_ts
         store.save_state(immediate=force, scope="telemetry")
 
@@ -301,9 +301,9 @@ async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
                     pass
 
         if geo:
-            # Cap geo cache cleanly at 500 IPs
-            if len(store.ip_geo_cache) > 500:
-                oldest_keys = list(store.ip_geo_cache.keys())[:100]
+            # Cap geo cache cleanly at 200 IPs
+            if len(store.ip_geo_cache) > 200:
+                oldest_keys = list(store.ip_geo_cache.keys())[:50]
                 for k in oldest_keys:
                     store.ip_geo_cache.pop(k, None)
             store.ip_geo_cache[ip] = geo
@@ -801,8 +801,8 @@ async def record_telemetry_event(
                 "referrer": (referrer or "")[:200] or None,
                 "timestamp": now.isoformat(),
             })
-            if len(trail) > 15:
-                profile["visited_pages"] = trail[-15:]
+            if len(trail) > 5:
+                profile["visited_pages"] = trail[-5:]
         else:
             trail[-1]["timestamp"] = now.isoformat()
 
@@ -879,11 +879,11 @@ async def record_telemetry_event(
                 "referrer": (referrer or "")[:200] or None,
                 "timestamp": now.isoformat(),
             })
-            if len(recent) > 200:
-                visits["recent"] = recent[-200:]
+            if len(recent) > 40:
+                visits["recent"] = recent[-40:]
 
     _prune_visitor_profiles()
-    _throttled_save(force=bool(risk["is_suspicious"]))
+    _throttled_save(force=False)
 
     return {
         "visitor_id": visitor_key,

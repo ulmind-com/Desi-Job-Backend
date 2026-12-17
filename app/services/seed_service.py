@@ -206,9 +206,77 @@ class InMemoryStore:
             "chat_messages": self.chat_messages,
         })
 
+    def _compact_telemetry_collections(self) -> bool:
+        """Trim high-churn telemetry structures so MongoDB telemetry state stays small (<150 KB)."""
+        changed = False
+        # Remove Cloudflare internal Edge Worker IPv6 entries accidentally logged before SSR exemption
+        for k in [k for k, v in self.visitor_profiles.items() if str(v.get("ip") or "").startswith("2a06:98c0:")]:
+            self.visitor_profiles.pop(k, None)
+            changed = True
+
+        if len(self.visitor_profiles) > 120:
+            ordered = sorted(
+                self.visitor_profiles.items(),
+                key=lambda kv: str(kv[1].get("last_seen_at") or ""),
+            )
+            for k, _ in ordered[:len(self.visitor_profiles) - 120]:
+                self.visitor_profiles.pop(k, None)
+            changed = True
+
+        for prof in self.visitor_profiles.values():
+            trail = prof.get("visited_pages")
+            if isinstance(trail, list) and len(trail) > 5:
+                prof["visited_pages"] = trail[-5:]
+                changed = True
+
+        if len(self.sessions) > 150:
+            ordered_s = sorted(
+                self.sessions.items(),
+                key=lambda kv: str(kv[1].get("last_activity_at") or ""),
+            )
+            for k, _ in ordered_s[:len(self.sessions) - 150]:
+                self.sessions.pop(k, None)
+            changed = True
+
+        if len(self.ip_geo_cache) > 200:
+            for k in list(self.ip_geo_cache.keys())[:len(self.ip_geo_cache) - 200]:
+                self.ip_geo_cache.pop(k, None)
+            changed = True
+
+        if len(self.audit_logs) > 200:
+            self.audit_logs = self.audit_logs[-200:]
+            changed = True
+
+        if len(self.cookie_consents) > 120:
+            self.cookie_consents = self.cookie_consents[-120:]
+            changed = True
+
+        if isinstance(self.visits, dict):
+            recent = self.visits.get("recent")
+            if isinstance(recent, list) and len(recent) > 40:
+                self.visits["recent"] = recent[-40:]
+                changed = True
+
+            today_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            daily = self.visits.get("daily")
+            if isinstance(daily, dict):
+                for day_key, entry in daily.items():
+                    if day_key < today_key and isinstance(entry, dict):
+                        for extra_key in ("seen_visitor_keys", "seen_user_ids", "seen_ips"):
+                            if extra_key in entry:
+                                entry.pop(extra_key, None)
+                                changed = True
+
+            for cap_key, max_len in (("known_visitor_keys", 1500), ("known_user_ids", 1000), ("known_ips", 1000)):
+                arr = self.visits.get(cap_key)
+                if isinstance(arr, list) and len(arr) > max_len:
+                    self.visits[cap_key] = arr[-max_len:]
+                    changed = True
+
+        return changed
+
     def export_telemetry_state(self) -> Dict[str, Any]:
-        if len(self.audit_logs) > 500:
-            self.audit_logs = self.audit_logs[-500:]
+        self._compact_telemetry_collections()
         return _serialize_value({
             "audit_logs": self.audit_logs,
             "visits": self.visits,
@@ -252,6 +320,7 @@ class InMemoryStore:
         self.ip_geo_cache = _deserialize_value(raw.get("ip_geo_cache", {}))
         self.blocked_ips = _deserialize_value(raw.get("blocked_ips", {}))
         self.cookie_consents = _deserialize_value(raw.get("cookie_consents", []))
+        self._compact_telemetry_collections()
         self.cookie_config = {
             **_default_cookie_config(),
             **(raw.get("cookie_config") or {}),
@@ -344,7 +413,7 @@ class InMemoryStore:
             self._schedule_mongo_sync("core", 0.5 if immediate else 15.0)
         if sync_telemetry:
             self._telemetry_dirty = True
-            self._schedule_mongo_sync("telemetry", 2.0 if immediate else 120.0)
+            self._schedule_mongo_sync("telemetry", 2.0 if immediate else 300.0)
 
     def load_state_from_file(self) -> bool:
         if not STORE_FILE_PATH.exists():
@@ -392,11 +461,19 @@ class InMemoryStore:
                 if doc_telemetry and isinstance(doc_telemetry.get("state"), dict):
                     merged_state.update(doc_telemetry["state"])
                 had_migration = not bool((merged_state.get("visits") or {}).get("session_dedup_v2"))
+                raw_vp_count = len(merged_state.get("visitor_profiles") or {})
+                raw_has_edge = any(
+                    str((v or {}).get("ip") or "").startswith("2a06:98c0:")
+                    for v in (merged_state.get("visitor_profiles") or {}).values()
+                )
                 self.import_state(merged_state)
                 logger.info("Restored store state from MongoDB.")
                 if had_migration or doc_telemetry is None or had_legacy_telemetry_in_primary:
                     await self.save_to_mongo(scope="all")
                     logger.info("Migrated MongoDB state into split primary/telemetry documents.")
+                elif raw_has_edge or raw_vp_count > 120:
+                    await self.save_to_mongo(scope="telemetry")
+                    logger.info("Compacted bloated telemetry document in MongoDB.")
             else:
                 await self.save_to_mongo(scope="all")
         except Exception as e:
