@@ -170,6 +170,29 @@ def _default_security_policy() -> Dict[str, Any]:
         "allowed_ips": [],
         "allowed_ip_meta": {},
         "block_message": "Access to Desi Jobs is currently restricted to authorized regions and approved IP addresses.",
+        "block_scraper_bots": True,
+        "block_automation_tools": True,
+        "ignore_bot_visits_in_analytics": True,
+        "blocked_bot_agents": [
+            "meta-externalagent",
+            "meta-externalfetcher",
+            "meta-webindexer",
+            "facebookbot",
+            "bytespider",
+            "ahrefsbot",
+            "semrushbot",
+            "mj12bot",
+            "dotbot",
+            "petalbot",
+            "blexbot",
+            "dataforseobot",
+            "ccbot",
+            "sogou",
+            "amazonbot",
+        ],
+        "blocked_bot_isps": [
+            "facebook, inc.",
+        ],
         "updated_at": None,
         "updated_by": None,
     }
@@ -356,6 +379,16 @@ class InMemoryStore:
         ]
         if not isinstance(merged_sec.get("allowed_ip_meta"), dict):
             merged_sec["allowed_ip_meta"] = {}
+        merged_sec["blocked_bot_agents"] = [
+            str(b).strip().lower()
+            for b in (merged_sec.get("blocked_bot_agents") or [])
+            if str(b).strip()
+        ]
+        merged_sec["blocked_bot_isps"] = [
+            str(s).strip().lower()
+            for s in (merged_sec.get("blocked_bot_isps") or [])
+            if str(s).strip()
+        ]
         self.security_policy = merged_sec
         self.job_requests = _deserialize_value(raw.get("job_requests", []))
         self.conversations = _deserialize_value(raw.get("conversations", {}))

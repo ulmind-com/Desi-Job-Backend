@@ -37,7 +37,7 @@ KNOWN_CRAWLER_SIGNATURES: List[Tuple[str, str]] = [
     (r"bingbot|msnbot|adidxbot", "Bingbot"),
     (r"duckduckbot", "DuckDuckBot"),
     (r"applebot", "Applebot"),
-    (r"facebookexternalhit|facebot", "Facebook Crawler"),
+    (r"meta-externalagent|meta-externalfetcher|meta-webindexer|facebookexternalhit|facebookbot|facebot", "Meta / Facebook Crawler"),
     (r"twitterbot", "Twitterbot"),
     (r"linkedinbot", "LinkedInBot"),
     (r"whatsapp", "WhatsApp Link Preview"),
@@ -807,9 +807,20 @@ async def record_telemetry_event(
             trail[-1]["timestamp"] = now.isoformat()
 
         # Persistent daily + all-time canonical visitor deduplication:
-        # Same visitor (by localStorage visitor_id, logged-in user_id, OR same public IP) opening
-        # multiple tabs, incognito tabs, navigating pages, or returning after server restart is NOT recounted!
-        if source == "frontend":
+        # Exclude bots/crawlers/blocked-ISPs from human visit counters when configured in backend policy.
+        sec_pol = _normalize_security_policy(store.security_policy)
+        bot_matched, _, _ = _match_blocked_bot(ua, geo, sec_pol)
+        is_excluded_bot_visit = bool(
+            sec_pol.get("ignore_bot_visits_in_analytics", True)
+            and (
+                profile.get("is_bot")
+                or profile.get("is_suspicious")
+                or ua_info.get("is_crawler")
+                or ua_info.get("is_automation_tool")
+                or bot_matched
+            )
+        )
+        if source == "frontend" and not is_excluded_bot_visit:
             today_key = now.strftime("%Y-%m-%d")
             uid = str(user_obj["id"]) if user_obj and user_obj.get("id") else ""
             has_pub_ip = bool(ip and not is_private_ip(ip) and ip != "testclient")
@@ -917,9 +928,19 @@ def update_cookie_config(updates: Dict[str, Any], admin_email: str = "admin") ->
     return dict(store.cookie_config)
 
 
+def _normalize_str_list(items: Any) -> List[str]:
+    out: List[str] = []
+    for raw in items or []:
+        val = str(raw).strip().lower()
+        if val and val not in out:
+            out.append(val)
+    return out
+
+
 def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     base = _default_security_policy()
-    merged = {**base, **(raw or {})}
+    src = raw or {}
+    merged = {**base, **src}
     countries: List[str] = []
     for c in merged.get("allowed_countries") or []:
         code = str(c).strip().upper()
@@ -934,19 +955,57 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not isinstance(meta, dict):
         meta = {}
     clean_meta = {ip: meta.get(ip, {}) for ip in ips if isinstance(meta.get(ip), dict)}
+    blocked_agents = (
+        _normalize_str_list(src.get("blocked_bot_agents"))
+        if "blocked_bot_agents" in src and src.get("blocked_bot_agents") is not None
+        else _normalize_str_list(base["blocked_bot_agents"])
+    )
+    blocked_isps = (
+        _normalize_str_list(src.get("blocked_bot_isps"))
+        if "blocked_bot_isps" in src and src.get("blocked_bot_isps") is not None
+        else _normalize_str_list(base["blocked_bot_isps"])
+    )
     return {
         "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", False)),
         "allowed_countries": countries or ["US"],
         "allowed_ips": ips,
         "allowed_ip_meta": clean_meta,
         "block_message": str(merged.get("block_message") or base["block_message"]).strip(),
+        "block_scraper_bots": bool(merged.get("block_scraper_bots", True)),
+        "block_automation_tools": bool(merged.get("block_automation_tools", True)),
+        "ignore_bot_visits_in_analytics": bool(merged.get("ignore_bot_visits_in_analytics", True)),
+        "blocked_bot_agents": blocked_agents,
+        "blocked_bot_isps": blocked_isps,
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
 
 
+def _match_blocked_bot(
+    ua: str,
+    geo: Optional[Dict[str, Any]],
+    pol: Dict[str, Any],
+) -> Tuple[bool, str, str]:
+    if not pol.get("block_scraper_bots"):
+        return (False, "", "")
+    ua_low = (ua or "").lower()
+    for pat in pol.get("blocked_bot_agents") or []:
+        if pat and pat in ua_low:
+            return (True, pol["block_message"], f"bot_blocked:{pat}")
+    if geo:
+        isp_hay = f"{geo.get('isp') or ''} {geo.get('org') or ''} {geo.get('asn') or ''}".lower()
+        for isp_kw in pol.get("blocked_bot_isps") or []:
+            if isp_kw and isp_kw in isp_hay:
+                return (True, pol["block_message"], f"isp_blocked:{isp_kw}")
+    if pol.get("block_automation_tools"):
+        ua_info = parse_user_agent(ua)
+        if ua_info.get("is_automation_tool"):
+            return (True, pol["block_message"], f"automation_blocked:{ua_info.get('bot_name') or 'scraper'}")
+    return (False, "", "")
+
+
 def get_security_policy() -> Dict[str, Any]:
-    """Return full admin security policy including allowlisted IP notes."""
+    """Return full admin security policy including allowlisted IP notes and bot controls."""
     pol = _normalize_security_policy(store.security_policy)
     meta = pol.get("allowed_ip_meta") or {}
     entries = []
@@ -968,6 +1027,11 @@ def get_security_policy() -> Dict[str, Any]:
         "allowed_ips": pol["allowed_ips"],
         "allowed_ip_entries": entries,
         "block_message": pol["block_message"],
+        "block_scraper_bots": pol["block_scraper_bots"],
+        "block_automation_tools": pol["block_automation_tools"],
+        "ignore_bot_visits_in_analytics": pol["ignore_bot_visits_in_analytics"],
+        "blocked_bot_agents": pol["blocked_bot_agents"],
+        "blocked_bot_isps": pol["blocked_bot_isps"],
         "updated_at": pol["updated_at"],
         "updated_by": pol["updated_by"],
     }
@@ -981,15 +1045,31 @@ def get_public_security_policy() -> Dict[str, Any]:
         "allowed_countries": pol["allowed_countries"],
         "allowed_ips": pol["allowed_ips"],
         "blocked_ips": sorted(str(ip).strip() for ip in (store.blocked_ips or {}).keys() if str(ip).strip()),
+        "block_scraper_bots": pol["block_scraper_bots"],
+        "block_automation_tools": pol["block_automation_tools"],
+        "ignore_bot_visits_in_analytics": pol["ignore_bot_visits_in_analytics"],
+        "blocked_bot_agents": pol["blocked_bot_agents"],
+        "blocked_bot_isps": pol["blocked_bot_isps"],
         "block_message": pol["block_message"],
         "updated_at": pol["updated_at"],
     }
 
 
 def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") -> Dict[str, Any]:
-    """Update backend-driven geo-restriction and IP allowlist policy and persist immediately."""
+    """Update backend-driven geo-restriction, IP allowlist, and bot policy and persist immediately."""
     pol = _normalize_security_policy(store.security_policy)
-    for key in ("geo_restriction_enabled", "allowed_countries", "allowed_ips", "block_message"):
+    allowed_fields = (
+        "geo_restriction_enabled",
+        "allowed_countries",
+        "allowed_ips",
+        "block_message",
+        "block_scraper_bots",
+        "block_automation_tools",
+        "ignore_bot_visits_in_analytics",
+        "blocked_bot_agents",
+        "blocked_bot_isps",
+    )
+    for key in allowed_fields:
         if key in updates and updates[key] is not None:
             pol[key] = updates[key]
     pol["updated_at"] = _now().isoformat()
@@ -1002,7 +1082,8 @@ def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") 
         "resource_type": "SECURITY",
         "resource_id": "security_policy",
         "details": (
-            f"Geo restriction={'ON' if store.security_policy['geo_restriction_enabled'] else 'OFF'}, "
+            f"Geo={'ON' if store.security_policy['geo_restriction_enabled'] else 'OFF'}, "
+            f"BotBlock={'ON' if store.security_policy['block_scraper_bots'] else 'OFF'}, "
             f"countries={','.join(store.security_policy['allowed_countries'])}, "
             f"allowed_ips={len(store.security_policy['allowed_ips'])}"
         ),
@@ -1091,7 +1172,7 @@ async def evaluate_request_access(
     user_payload: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, str]:
     """
-    Evaluate whether an incoming request should be blocked by IP blocklist or backend geo policy.
+    Evaluate whether an incoming request should be blocked by IP blocklist, bot/ISP rules, or geo policy.
     Returns (is_blocked, detail_message, reason_code).
     """
     norm_ip = (ip or "").strip()
@@ -1107,6 +1188,21 @@ async def evaluate_request_access(
     if norm_ip in store.blocked_ips:
         reason = (store.blocked_ips[norm_ip] or {}).get("reason") or pol["block_message"]
         return (True, str(reason), "ip_blocked")
+
+    ua = (request.headers.get("user-agent") or "")
+    cf_cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
+    if pol.get("block_scraper_bots"):
+        # Fast path: check UA before any network geo resolution
+        bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua, None, pol)
+        if bot_hit:
+            return (True, bot_msg, bot_reason)
+        if pol.get("blocked_bot_isps"):
+            geo = store.ip_geo_cache.get(norm_ip)
+            if not geo or not geo.get("resolved"):
+                geo = await _fetch_and_cache_geo(norm_ip, cf_cc)
+            isp_hit, isp_msg, isp_reason = _match_blocked_bot(ua, geo, pol)
+            if isp_hit:
+                return (True, isp_msg, isp_reason)
 
     if pol["geo_restriction_enabled"]:
         cc = await resolve_request_country_code(request, norm_ip)
@@ -1246,7 +1342,8 @@ def build_admin_traffic_intelligence(
 
     q_clean = (q or "").strip().lower()
     v_filter = (visitor_filter or "all").strip().lower()
-    allowed_ip_set = set(_normalize_security_policy(store.security_policy)["allowed_ips"])
+    norm_pol = _normalize_security_policy(store.security_policy)
+    allowed_ip_set = set(norm_pol["allowed_ips"])
 
     for prof in store.visitor_profiles.values():
         last_dt = _parse_dt(prof.get("last_seen_at"))
@@ -1325,6 +1422,15 @@ def build_admin_traffic_intelligence(
                 continue
 
         slim_trail = trail[-10:] if include_visited_pages else trail[-3:]
+        v_ip = prof.get("ip") or ""
+        v_allowed = v_ip in allowed_ip_set
+        v_pol_hit = False
+        if not v_allowed and norm_pol.get("block_scraper_bots"):
+            v_pol_hit, _, _ = _match_blocked_bot(
+                prof.get("user_agent") or "",
+                {"isp": prof.get("isp"), "org": prof.get("org"), "asn": prof.get("asn")},
+                norm_pol,
+            )
         visitors_all.append({
             **prof,
             "visited_pages": slim_trail,
@@ -1334,8 +1440,9 @@ def build_admin_traffic_intelligence(
             "presence_status": status,
             "session_active": session_active,
             "idle_logoff_seconds_left": idle_seconds_left,
-            "is_ip_blocked": prof.get("ip") in store.blocked_ips,
-            "is_ip_allowed": prof.get("ip") in allowed_ip_set,
+            "is_ip_blocked": v_ip in store.blocked_ips,
+            "is_ip_allowed": v_allowed,
+            "is_policy_blocked": v_pol_hit,
         })
 
     visitors_all.sort(key=lambda x: _parse_dt(x.get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
