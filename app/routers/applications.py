@@ -99,7 +99,10 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
     }
     
     store.applications[app_id] = application
-    job["applications_count"] = job.get("applications_count", 0) + 1
+    job["applications_count"] = sum(
+        1 for a in store.applications.values()
+        if a.get("job_id") == req.job_id and a.get("status") != "Withdrawn"
+    )
     
     # Trigger notification to job owner/employer
     employer_id = job.get("employer_id")
@@ -148,6 +151,27 @@ async def get_my_applications(
         "limit": limit,
         "total_pages": total_pages
     }
+
+@router.get("/received", response_model=ApplicationListResponse)
+async def get_received_applications(
+    status: Optional[str] = Query(None),
+    job_id: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    limit: int = Query(10, ge=1, le=50),
+    user: dict = Depends(require_auth),
+):
+    """Return paginated applications received across all jobs posted by the logged-in user."""
+    user_id = user.get("sub")
+    my_job_ids = {jid for jid, j in store.jobs.items() if j.get("employer_id") == user_id}
+    apps = [
+        a for a in store.applications.values()
+        if a.get("job_id") in my_job_ids
+        and (not job_id or a.get("job_id") == job_id)
+        and (not status or status.lower() == "all" or a.get("status") == status)
+    ]
+    apps.sort(key=lambda x: x["created_at"], reverse=True)
+    paged, meta = paginate_items(apps, page, limit)
+    return {"items": paged, **meta}
 
 @router.get("/job/{job_id}")
 async def get_applications_for_job(
@@ -227,5 +251,11 @@ async def withdraw_application(application_id: str, user: dict = Depends(require
         
     app["status"] = "Withdrawn"
     app["updated_at"] = datetime.now(timezone.utc)
+    job = store.jobs.get(app.get("job_id") or "")
+    if job:
+        job["applications_count"] = sum(
+            1 for a in store.applications.values()
+            if a.get("job_id") == app.get("job_id") and a.get("status") != "Withdrawn"
+        )
     store.save_state()
     return {"message": "Application withdrawn successfully"}

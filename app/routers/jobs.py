@@ -209,13 +209,55 @@ async def list_jobs_seo_index(
 async def get_my_posted_jobs(
     page: int = Query(1, ge=1),
     limit: int = Query(15, ge=1, le=50),
+    only_with_applicants: bool = Query(False),
+    sort_by: str = Query("newest"),
     user: dict = Depends(require_auth),
 ):
     user_id = user.get("sub")
-    my_jobs = [j for j in store.jobs.values() if j.get("employer_id") == user_id]
-    my_jobs.sort(key=lambda x: x.get("created_at") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    app_counts: dict[str, int] = {}
+    for a in store.applications.values():
+        if a.get("status") == "Withdrawn":
+            continue
+        jid = a.get("job_id")
+        if jid:
+            app_counts[jid] = app_counts.get(jid, 0) + 1
+
+    my_jobs = []
+    total_applicants = 0
+    jobs_with_applicants = 0
+    for j in store.jobs.values():
+        if j.get("employer_id") != user_id:
+            continue
+        live_count = app_counts.get(j.get("id") or "", 0)
+        if j.get("applications_count") != live_count:
+            j["applications_count"] = live_count
+        total_applicants += live_count
+        if live_count > 0:
+            jobs_with_applicants += 1
+        if only_with_applicants and live_count <= 0:
+            continue
+        j_copy = j.copy()
+        j_copy["applications_count"] = live_count
+        my_jobs.append(j_copy)
+
+    if sort_by == "most_applicants":
+        my_jobs.sort(
+            key=lambda x: (
+                int(x.get("applications_count") or 0),
+                x.get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+            ),
+            reverse=True,
+        )
+    else:
+        my_jobs.sort(key=lambda x: x.get("created_at") or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
     paged, meta = paginate_items(my_jobs, page, limit)
-    return {"items": paged, **meta}
+    return {
+        "items": paged,
+        **meta,
+        "total_applicants": total_applicants,
+        "jobs_with_applicants": jobs_with_applicants,
+    }
 
 
 @router.get("/my/requests")
