@@ -651,6 +651,51 @@ async def admin_delete_user(user_id: str, admin: dict = Depends(require_admin)):
     return {"message": "User deleted successfully"}
 
 
+def _resolve_job_poster(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Resolve full poster account metadata from backend store/audit logs (never hard-coded)."""
+    emp_id = str(job.get("employer_id") or "").strip()
+    poster = store.users.get(emp_id) if emp_id else None
+    if poster:
+        return {
+            "id": poster.get("id"),
+            "name": poster.get("name"),
+            "email": poster.get("email"),
+            "phone": poster.get("phone"),
+            "role": poster.get("role"),
+            "location": poster.get("location"),
+            "preferred_location": poster.get("preferred_location"),
+            "headline": poster.get("headline"),
+            "is_active": poster.get("is_active", True),
+            "created_at": poster.get("created_at"),
+            "source": "registered_account",
+        }
+
+    # Recover admin email from job record or JOB_CREATED_ADMIN audit log when posted by Super Admin
+    admin_email = job.get("posted_by_email")
+    if not admin_email:
+        jid = job.get("id")
+        for log in reversed(store.audit_logs):
+            if log.get("resource_type") == "JOB" and log.get("resource_id") == jid and log.get("admin_email"):
+                admin_email = log.get("admin_email")
+                break
+    if not admin_email and ("admin" in emp_id.lower()):
+        admin_email = settings.SUPER_ADMIN_EMAIL
+
+    return {
+        "id": emp_id or None,
+        "name": job.get("employer_name") or ("Super Admin" if "admin" in emp_id.lower() else None),
+        "email": admin_email,
+        "phone": job.get("contact_phone"),
+        "role": "super_admin" if "admin" in emp_id.lower() else "employer",
+        "location": None,
+        "preferred_location": None,
+        "headline": None,
+        "is_active": True,
+        "created_at": None,
+        "source": "admin_account" if "admin" in emp_id.lower() else "job_record",
+    }
+
+
 @router.get("/jobs")
 async def get_all_jobs_admin(
     moderation_status: Optional[str] = None,
@@ -671,12 +716,22 @@ async def get_all_jobs_admin(
     for j in store.jobs.values():
         if moderation_status and moderation_status != "all" and j.get("moderation_status") != moderation_status:
             continue
+        poster_info = _resolve_job_poster(j)
         if q_clean:
-            hay = f"{j.get('title') or ''} {j.get('company') or ''} {j.get('location') or ''} {j.get('category') or ''}".lower()
+            hay = " ".join([
+                str(j.get("title") or ""),
+                str(j.get("company") or ""),
+                str(j.get("location") or ""),
+                str(j.get("category") or ""),
+                str(poster_info.get("name") or ""),
+                str(poster_info.get("email") or ""),
+                str(poster_info.get("id") or ""),
+            ]).lower()
             if q_clean not in hay:
                 continue
         j_copy = j.copy()
         j_copy["applications_count"] = app_counts.get(j.get("id") or "", 0)
+        j_copy["posted_by"] = poster_info
         enriched.append(j_copy)
 
     enriched.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
@@ -740,6 +795,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
         "id": job_id,
         "employer_id": admin.get("sub"),
         "employer_name": req.company or "Desi Jobs Official",
+        "posted_by_email": admin.get("email"),
         "status": "active",
         "moderation_status": "approved",
         "applications_count": 0,
@@ -794,7 +850,9 @@ async def admin_update_job(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
-    return {"message": "Job updated", "job": job}
+    j_copy = job.copy()
+    j_copy["posted_by"] = _resolve_job_poster(job)
+    return {"message": "Job updated", "job": j_copy}
 
 
 @router.delete("/jobs/{job_id}")
