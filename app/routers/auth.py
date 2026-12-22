@@ -33,6 +33,21 @@ from app.services.telemetry_service import (
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+def _user_auth_payload(user: dict) -> dict:
+    return {
+        "id": user["id"],
+        "name": user["name"],
+        "email": user["email"],
+        "role": user["role"],
+        "avatar_url": user.get("avatar_url"),
+        "phone": user.get("phone"),
+        "location": user.get("location"),
+        "preferred_location": user.get("preferred_location"),
+        "created_at": user.get("created_at"),
+        "updated_at": user.get("updated_at"),
+    }
+
+
 @router.post("/register", response_model=TokenResponse)
 async def register(req: RegisterRequest, request: Request):
     # Check if user already exists
@@ -83,16 +98,7 @@ async def register(req: RegisterRequest, request: Request):
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "id": user_id,
-            "name": new_user["name"],
-            "email": new_user["email"],
-            "role": new_user["role"],
-            "avatar_url": new_user["avatar_url"],
-            "phone": new_user["phone"],
-            "location": new_user["location"],
-            "preferred_location": new_user.get("preferred_location"),
-        }
+        "user": _user_auth_payload(new_user),
     }
 
 @router.post("/login", response_model=TokenResponse)
@@ -121,16 +127,7 @@ async def login(req: LoginRequest, request: Request):
     return {
         "access_token": token,
         "token_type": "bearer",
-        "user": {
-            "id": user["id"],
-            "name": user["name"],
-            "email": user["email"],
-            "role": user["role"],
-            "avatar_url": user.get("avatar_url"),
-            "phone": user.get("phone"),
-            "location": user.get("location"),
-            "preferred_location": user.get("preferred_location"),
-        }
+        "user": _user_auth_payload(user),
     }
 
 def _profile_completion_payload(
@@ -306,16 +303,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
         "token_type": "bearer",
         "requires_profile_completion": False,
         "missing_fields": [],
-        "user": {
-            "id": user["id"],
-            "name": user["name"],
-            "email": user["email"],
-            "role": user["role"],
-            "avatar_url": user.get("avatar_url"),
-            "phone": user.get("phone"),
-            "location": user.get("location"),
-            "preferred_location": user.get("preferred_location"),
-        }
+        "user": _user_auth_payload(user),
     }
 
 @router.get("/me")

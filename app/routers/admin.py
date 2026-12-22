@@ -223,7 +223,7 @@ async def get_admin_dashboard_metrics(
         })
 
     recent_users = []
-    for u in sorted(registered_users, key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)[:10]:
+    for u in sorted(registered_users, key=lambda x: _parse_dt(x.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:10]:
         recent_users.append({
             "id": u.get("id"),
             "name": u.get("name"),
@@ -563,9 +563,11 @@ async def get_all_users(
         safe["applications_count"] = app_counts.get(uid, 0)
         safe["resumes_count"] = res_counts.get(uid, 0)
         safe["posted_jobs_count"] = job_counts.get(uid, 0)
+        safe["created_at"] = u.get("created_at")
+        safe["updated_at"] = u.get("updated_at")
         users_list.append(safe)
 
-    users_list.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
+    users_list.sort(key=lambda x: _parse_dt(x.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     paged_users, meta = paginate_items(users_list, page, limit)
     return {"users": paged_users, "counts": counts, **meta}
 

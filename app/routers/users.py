@@ -234,5 +234,6 @@ async def get_user_public_profile(user_id: str):
         "preferred_location": user.get("preferred_location"),
         "about": user.get("about"),
         "skills": user.get("skills", []),
-        "avatar_url": user.get("avatar_url")
+        "avatar_url": user.get("avatar_url"),
+        "created_at": user.get("created_at"),
     }
