@@ -2,19 +2,24 @@ import uuid
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Body, HTTPException, Depends, Query
+from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
 from pydantic import BaseModel
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.services.seed_service import store
 from app.services.telemetry_service import (
+    add_allowed_ip,
     build_admin_traffic_intelligence,
+    extract_client_ip,
     force_logoff_session,
     force_logoff_user,
     get_cookie_config,
+    get_security_policy,
     get_visitor_telemetry_detail,
+    remove_allowed_ip,
     sweep_idle_sessions,
     update_cookie_config,
+    update_security_policy,
 )
 from app.services.email_service import send_email, send_status_update_email
 from app.schemas.job import JobCreate, JobUpdate
@@ -379,8 +384,21 @@ class BlockIpRequest(BaseModel):
     reason: str = "Blocked by administrator"
 
 
+class AllowIpRequest(BaseModel):
+    ip: str
+    note: str = "Whitelisted by administrator"
+
+
+class SecurityPolicyUpdateRequest(BaseModel):
+    geo_restriction_enabled: Optional[bool] = None
+    allowed_countries: Optional[List[str]] = None
+    allowed_ips: Optional[List[str]] = None
+    block_message: Optional[str] = None
+
+
 @router.get("/traffic")
 async def get_live_traffic_intelligence(
+    request: Request,
     visitor_page: int = Query(1, ge=1),
     visitor_limit: int = Query(25, ge=1, le=100),
     visitor_filter: str = Query("all"),
@@ -397,6 +415,8 @@ async def get_live_traffic_intelligence(
     Visitor IP, Country, City, ISP, Bot/Suspicious scoring, Page Visited trail,
     Logged-in User, Time Online, and active 30-min idle sessions.
     """
+    viewer_ip = extract_client_ip(request)
+    viewer_country = (request.headers.get("cf-ipcountry") or "").strip().upper()
     return build_admin_traffic_intelligence(
         visitor_page=visitor_page,
         visitor_limit=visitor_limit,
@@ -407,6 +427,8 @@ async def get_live_traffic_intelligence(
         consent_page=consent_page,
         consent_limit=consent_limit,
         include_visited_pages=include_visited_pages,
+        viewer_ip=viewer_ip,
+        viewer_country=viewer_country,
     )
 
 
@@ -440,9 +462,47 @@ async def admin_sweep_idle_sessions(admin: dict = Depends(require_admin)):
     return {"ok": True, "expired_sessions": expired}
 
 
+@router.get("/security/policy")
+async def admin_get_security_policy(request: Request, admin: dict = Depends(require_admin)):
+    return {
+        **get_security_policy(),
+        "viewer_ip": extract_client_ip(request),
+        "viewer_country": (request.headers.get("cf-ipcountry") or "").strip().upper(),
+    }
+
+
+@router.put("/security/policy")
+async def admin_update_security_policy(req: SecurityPolicyUpdateRequest, admin: dict = Depends(require_admin)):
+    policy = update_security_policy(
+        req.model_dump(exclude_none=True),
+        admin_email=admin.get("email", "admin"),
+    )
+    return {"ok": True, "security_policy": policy}
+
+
+@router.post("/security/allow-ip")
+async def admin_allow_ip(req: AllowIpRequest, admin: dict = Depends(require_admin)):
+    ip = (req.ip or "").strip()
+    if not ip:
+        raise HTTPException(status_code=400, detail="Valid IP required")
+    policy = add_allowed_ip(ip, note=req.note, admin_email=admin.get("email", "admin"))
+    return {"ok": True, "ip": ip, "security_policy": policy}
+
+
+@router.post("/security/remove-allowed-ip")
+async def admin_remove_allowed_ip(req: AllowIpRequest, admin: dict = Depends(require_admin)):
+    ip = (req.ip or "").strip()
+    if not ip:
+        raise HTTPException(status_code=400, detail="Valid IP required")
+    policy = remove_allowed_ip(ip, admin_email=admin.get("email", "admin"))
+    return {"ok": True, "ip": ip, "security_policy": policy}
+
+
 @router.post("/security/block-ip")
 async def admin_block_ip(req: BlockIpRequest, admin: dict = Depends(require_admin)):
     ip = (req.ip or "").strip()
+    if ip:
+        remove_allowed_ip(ip, admin_email=admin.get("email", "admin"))
     if not ip or ip == "unknown":
         raise HTTPException(status_code=400, detail="Invalid IP address")
     now_iso = datetime.now(timezone.utc).isoformat()

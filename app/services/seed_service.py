@@ -163,6 +163,18 @@ def _default_cookie_config() -> Dict[str, Any]:
     }
 
 
+def _default_security_policy() -> Dict[str, Any]:
+    return {
+        "geo_restriction_enabled": False,
+        "allowed_countries": ["US"],
+        "allowed_ips": [],
+        "allowed_ip_meta": {},
+        "block_message": "Access to Desi Jobs is currently restricted to authorized regions and approved IP addresses.",
+        "updated_at": None,
+        "updated_by": None,
+    }
+
+
 class InMemoryStore:
     def __init__(self):
         self.users: Dict[str, Dict[str, Any]] = {}
@@ -179,6 +191,7 @@ class InMemoryStore:
         self.blocked_ips: Dict[str, Dict[str, Any]] = {}
         self.cookie_consents: List[Dict[str, Any]] = []
         self.cookie_config: Dict[str, Any] = _default_cookie_config()
+        self.security_policy: Dict[str, Any] = _default_security_policy()
         self.job_requests: List[Dict[str, Any]] = []
         self.conversations: Dict[str, Dict[str, Any]] = {}
         self.chat_messages: Dict[str, List[Dict[str, Any]]] = {}
@@ -201,6 +214,7 @@ class InMemoryStore:
             "notifications": self.notifications,
             "blocked_ips": self.blocked_ips,
             "cookie_config": self.cookie_config,
+            "security_policy": self.security_policy,
             "job_requests": self.job_requests,
             "conversations": self.conversations,
             "chat_messages": self.chat_messages,
@@ -325,6 +339,24 @@ class InMemoryStore:
             **_default_cookie_config(),
             **(raw.get("cookie_config") or {}),
         }
+        raw_sec = raw.get("security_policy") or {}
+        merged_sec = {
+            **_default_security_policy(),
+            **raw_sec,
+        }
+        merged_sec["allowed_countries"] = [
+            str(c).strip().upper()
+            for c in (merged_sec.get("allowed_countries") or [])
+            if str(c).strip()
+        ] or ["US"]
+        merged_sec["allowed_ips"] = [
+            str(ip).strip()
+            for ip in (merged_sec.get("allowed_ips") or [])
+            if str(ip).strip()
+        ]
+        if not isinstance(merged_sec.get("allowed_ip_meta"), dict):
+            merged_sec["allowed_ip_meta"] = {}
+        self.security_policy = merged_sec
         self.job_requests = _deserialize_value(raw.get("job_requests", []))
         self.conversations = _deserialize_value(raw.get("conversations", {}))
         self.chat_messages = _deserialize_value(raw.get("chat_messages", {}))

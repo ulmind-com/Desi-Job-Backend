@@ -13,7 +13,7 @@ from fastapi import Request
 
 from app.core.config import settings
 from app.core.pagination import paginate_items
-from app.services.seed_service import store
+from app.services.seed_service import _default_security_policy, store
 
 logger = logging.getLogger(__name__)
 
@@ -917,6 +917,206 @@ def update_cookie_config(updates: Dict[str, Any], admin_email: str = "admin") ->
     return dict(store.cookie_config)
 
 
+def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    base = _default_security_policy()
+    merged = {**base, **(raw or {})}
+    countries: List[str] = []
+    for c in merged.get("allowed_countries") or []:
+        code = str(c).strip().upper()
+        if code and len(code) == 2 and code not in countries:
+            countries.append(code)
+    ips: List[str] = []
+    for ip in merged.get("allowed_ips") or []:
+        norm = str(ip).strip()
+        if norm and norm not in ips:
+            ips.append(norm)
+    meta = merged.get("allowed_ip_meta")
+    if not isinstance(meta, dict):
+        meta = {}
+    clean_meta = {ip: meta.get(ip, {}) for ip in ips if isinstance(meta.get(ip), dict)}
+    return {
+        "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", False)),
+        "allowed_countries": countries or ["US"],
+        "allowed_ips": ips,
+        "allowed_ip_meta": clean_meta,
+        "block_message": str(merged.get("block_message") or base["block_message"]).strip(),
+        "updated_at": merged.get("updated_at"),
+        "updated_by": merged.get("updated_by"),
+    }
+
+
+def get_security_policy() -> Dict[str, Any]:
+    """Return full admin security policy including allowlisted IP notes."""
+    pol = _normalize_security_policy(store.security_policy)
+    meta = pol.get("allowed_ip_meta") or {}
+    entries = []
+    for ip in pol["allowed_ips"]:
+        info = meta.get(ip) or {}
+        geo = store.ip_geo_cache.get(ip) or {}
+        entries.append({
+            "ip": ip,
+            "note": info.get("note") or "",
+            "added_by": info.get("added_by") or "",
+            "added_at": info.get("added_at"),
+            "country": geo.get("country") or "",
+            "country_code": geo.get("country_code") or "",
+            "city": geo.get("city") or "",
+        })
+    return {
+        "geo_restriction_enabled": pol["geo_restriction_enabled"],
+        "allowed_countries": pol["allowed_countries"],
+        "allowed_ips": pol["allowed_ips"],
+        "allowed_ip_entries": entries,
+        "block_message": pol["block_message"],
+        "updated_at": pol["updated_at"],
+        "updated_by": pol["updated_by"],
+    }
+
+
+def get_public_security_policy() -> Dict[str, Any]:
+    """Return lightweight public security policy for Cloudflare Edge & middleware enforcement."""
+    pol = _normalize_security_policy(store.security_policy)
+    return {
+        "geo_restriction_enabled": pol["geo_restriction_enabled"],
+        "allowed_countries": pol["allowed_countries"],
+        "allowed_ips": pol["allowed_ips"],
+        "blocked_ips": sorted(str(ip).strip() for ip in (store.blocked_ips or {}).keys() if str(ip).strip()),
+        "block_message": pol["block_message"],
+        "updated_at": pol["updated_at"],
+    }
+
+
+def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") -> Dict[str, Any]:
+    """Update backend-driven geo-restriction and IP allowlist policy and persist immediately."""
+    pol = _normalize_security_policy(store.security_policy)
+    for key in ("geo_restriction_enabled", "allowed_countries", "allowed_ips", "block_message"):
+        if key in updates and updates[key] is not None:
+            pol[key] = updates[key]
+    pol["updated_at"] = _now().isoformat()
+    pol["updated_by"] = admin_email
+    store.security_policy = _normalize_security_policy(pol)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "UPDATE_SECURITY_POLICY",
+        "resource_type": "SECURITY",
+        "resource_id": "security_policy",
+        "details": (
+            f"Geo restriction={'ON' if store.security_policy['geo_restriction_enabled'] else 'OFF'}, "
+            f"countries={','.join(store.security_policy['allowed_countries'])}, "
+            f"allowed_ips={len(store.security_policy['allowed_ips'])}"
+        ),
+        "timestamp": _now(),
+    })
+    store.save_state()
+    return get_security_policy()
+
+
+def add_allowed_ip(ip: str, note: str = "Whitelisted by administrator", admin_email: str = "admin") -> Dict[str, Any]:
+    """Add an IP address to the persistent allowlist (and clear it from blocked_ips if present)."""
+    norm_ip = (ip or "").strip()
+    if not norm_ip:
+        return get_security_policy()
+    pol = _normalize_security_policy(store.security_policy)
+    if norm_ip not in pol["allowed_ips"]:
+        pol["allowed_ips"].append(norm_ip)
+    meta = dict(pol.get("allowed_ip_meta") or {})
+    meta[norm_ip] = {
+        "note": (note or "").strip() or "Whitelisted by administrator",
+        "added_by": admin_email,
+        "added_at": _now().isoformat(),
+    }
+    pol["allowed_ip_meta"] = meta
+    pol["updated_at"] = _now().isoformat()
+    pol["updated_by"] = admin_email
+    store.security_policy = _normalize_security_policy(pol)
+    store.blocked_ips.pop(norm_ip, None)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "ALLOW_IP",
+        "resource_type": "SECURITY",
+        "resource_id": norm_ip,
+        "details": f"Allowlisted IP {norm_ip}: {meta[norm_ip]['note']}",
+        "timestamp": _now(),
+    })
+    store.save_state()
+    return get_security_policy()
+
+
+def remove_allowed_ip(ip: str, admin_email: str = "admin") -> Dict[str, Any]:
+    """Remove an IP address from the persistent allowlist."""
+    norm_ip = (ip or "").strip()
+    pol = _normalize_security_policy(store.security_policy)
+    pol["allowed_ips"] = [x for x in pol["allowed_ips"] if x != norm_ip]
+    meta = dict(pol.get("allowed_ip_meta") or {})
+    meta.pop(norm_ip, None)
+    pol["allowed_ip_meta"] = meta
+    pol["updated_at"] = _now().isoformat()
+    pol["updated_by"] = admin_email
+    store.security_policy = _normalize_security_policy(pol)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "REMOVE_ALLOWED_IP",
+        "resource_type": "SECURITY",
+        "resource_id": norm_ip,
+        "details": f"Removed IP {norm_ip} from allowlist.",
+        "timestamp": _now(),
+    })
+    store.save_state()
+    return get_security_policy()
+
+
+async def resolve_request_country_code(request: Request, ip: str) -> str:
+    """Resolve 2-letter ISO country code from Cloudflare headers, cache, or IP lookup."""
+    cf_cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
+    if len(cf_cc) == 2 and cf_cc not in ("XX", "T1"):
+        return cf_cc
+    cached = (store.ip_geo_cache.get(ip) or {}).get("country_code") or ""
+    cached_cc = str(cached).strip().upper()
+    if len(cached_cc) == 2 and cached_cc not in ("LOCAL", "XX"):
+        return cached_cc
+    if not is_private_ip(ip):
+        geo = await _fetch_and_cache_geo(ip, cf_cc)
+        resolved_cc = str((geo or {}).get("country_code") or "").strip().upper()
+        if len(resolved_cc) == 2 and resolved_cc not in ("LOCAL", "XX"):
+            return resolved_cc
+    return ""
+
+
+async def evaluate_request_access(
+    request: Request,
+    ip: str,
+    user_payload: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, str, str]:
+    """
+    Evaluate whether an incoming request should be blocked by IP blocklist or backend geo policy.
+    Returns (is_blocked, detail_message, reason_code).
+    """
+    norm_ip = (ip or "").strip()
+    if not norm_ip or is_private_ip(norm_ip):
+        return (False, "", "")
+    if user_payload and user_payload.get("role") in ("admin", "super_admin"):
+        return (False, "", "")
+
+    pol = _normalize_security_policy(store.security_policy)
+    if norm_ip in set(pol["allowed_ips"]):
+        return (False, "", "")
+
+    if norm_ip in store.blocked_ips:
+        reason = (store.blocked_ips[norm_ip] or {}).get("reason") or pol["block_message"]
+        return (True, str(reason), "ip_blocked")
+
+    if pol["geo_restriction_enabled"]:
+        cc = await resolve_request_country_code(request, norm_ip)
+        allowed_countries = set(pol["allowed_countries"])
+        if allowed_countries and cc and cc not in allowed_countries:
+            return (True, pol["block_message"], f"country_blocked:{cc}")
+
+    return (False, "", "")
+
+
 async def record_cookie_consent(
     request: Request,
     choice: str,
@@ -1010,6 +1210,7 @@ def get_visitor_telemetry_detail(visitor_id: str) -> Optional[Dict[str, Any]]:
         "session_active": session_active,
         "idle_logoff_seconds_left": idle_seconds_left,
         "is_ip_blocked": prof.get("ip") in store.blocked_ips,
+        "is_ip_allowed": prof.get("ip") in set(_normalize_security_policy(store.security_policy)["allowed_ips"]),
     }
 
 
@@ -1023,6 +1224,8 @@ def build_admin_traffic_intelligence(
     consent_page: int = 1,
     consent_limit: int = 25,
     include_visited_pages: bool = False,
+    viewer_ip: str = "",
+    viewer_country: str = "",
 ) -> Dict[str, Any]:
     """
     Aggregate full real-time visitor telemetry, geo/ISP stats, bots, suspicious threats,
@@ -1043,6 +1246,7 @@ def build_admin_traffic_intelligence(
 
     q_clean = (q or "").strip().lower()
     v_filter = (visitor_filter or "all").strip().lower()
+    allowed_ip_set = set(_normalize_security_policy(store.security_policy)["allowed_ips"])
 
     for prof in store.visitor_profiles.values():
         last_dt = _parse_dt(prof.get("last_seen_at"))
@@ -1131,6 +1335,7 @@ def build_admin_traffic_intelligence(
             "session_active": session_active,
             "idle_logoff_seconds_left": idle_seconds_left,
             "is_ip_blocked": prof.get("ip") in store.blocked_ips,
+            "is_ip_allowed": prof.get("ip") in allowed_ip_set,
         })
 
     visitors_all.sort(key=lambda x: _parse_dt(x.get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
@@ -1199,6 +1404,7 @@ def build_admin_traffic_intelligence(
             "suspicious_visitors": suspicious_count,
             "active_logged_in_sessions": active_sessions_count,
             "blocked_ips_count": len(store.blocked_ips),
+            "allowed_ips_count": len(allowed_ip_set),
             "idle_timeout_minutes": settings.SESSION_IDLE_TIMEOUT_MINUTES,
             "total_visits": int(store.visits.get("total_visits", 0)),
             "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
@@ -1207,6 +1413,9 @@ def build_admin_traffic_intelligence(
         "cookie_consents": paged_consents,
         "consents_pagination": consents_meta,
         "cookie_config": get_cookie_config(),
+        "security_policy": get_security_policy(),
+        "viewer_ip": viewer_ip,
+        "viewer_country": viewer_country,
         "visitors": paged_visitors,
         "visitors_pagination": visitors_meta,
         "sessions": paged_sessions,

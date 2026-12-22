@@ -1,7 +1,9 @@
+import hashlib
+import json
 import os
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -12,7 +14,12 @@ from app.core.database import db_manager
 from app.core.firebase import init_firebase
 from app.core.security import decode_access_token
 from app.services.seed_service import store
-from app.services.telemetry_service import extract_client_ip, record_telemetry_event
+from app.services.telemetry_service import (
+    evaluate_request_access,
+    extract_client_ip,
+    get_public_security_policy,
+    record_telemetry_event,
+)
 from app.routers import (
     auth, users, jobs, applications, resumes,
     categories, admin, notifications, health, content, locations, analytics, billing, chat
@@ -82,24 +89,38 @@ async def telemetry_and_security_middleware(request: Request, call_next):
     if auth_hdr.lower().startswith("bearer "):
         user_payload = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
 
-    # Enforce IP blacklist unless authenticated admin or internal Cloudflare Edge SSR
-    if not is_edge_ssr and ip in store.blocked_ips and not (user_payload and user_payload.get("role") in ("admin", "super_admin")):
-        try:
-            await record_telemetry_event(
-                request=request,
-                path=f"{method} {path}",
-                event_type="pageview",
-                user_payload=user_payload,
-                source="api",
-                status_code=403,
-            )
-        except Exception:
-            pass
-        return JSONResponse(
-            status_code=403,
-            content={"detail": "Access blocked by Desi Jobs security policy."},
-            headers={"Access-Control-Allow-Origin": "*"},
+    # Enforce backend IP blocklist & geo-restriction unless admin, admin login, policy check, or Edge SSR
+    is_access_exempt = (
+        is_edge_ssr
+        or path in ("/", "/api/v1/security/policy", "/api/v1/auth/admin/login")
+        or bool(user_payload and user_payload.get("role") in ("admin", "super_admin"))
+    )
+    if not is_access_exempt:
+        is_blocked, block_detail, block_reason = await evaluate_request_access(
+            request,
+            ip,
+            user_payload=user_payload,
         )
+        if is_blocked:
+            try:
+                await record_telemetry_event(
+                    request=request,
+                    path=f"{method} {path}",
+                    event_type="pageview",
+                    user_payload=user_payload,
+                    source="api",
+                    status_code=403,
+                )
+            except Exception:
+                pass
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "detail": block_detail or "Access blocked by Desi Jobs security policy.",
+                    "reason": block_reason,
+                },
+                headers={"Access-Control-Allow-Origin": "*"},
+            )
 
     response = await call_next(request)
 
@@ -111,6 +132,8 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
         elif path == "/api/v1/analytics/cookie-config":
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
+        elif path == "/api/v1/security/policy":
+            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300, stale-while-revalidate=600"
         elif path == "/api/v1/jobs/seo-index":
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
         elif path.startswith("/api/v1/jobs") and not path.startswith("/api/v1/jobs/my"):
@@ -118,7 +141,13 @@ async def telemetry_and_security_middleware(request: Request, call_next):
 
     # Record direct API/bot/scraper/probe traffic (skip Edge SSR, benign public reads, and admin polling)
     is_benign_public_read = method == "GET" and response.status_code in (200, 304) and (
-        path.startswith(("/api/v1/content", "/api/v1/locations", "/api/v1/analytics/cookie-config", "/api/v1/categories"))
+        path.startswith((
+            "/api/v1/content",
+            "/api/v1/locations",
+            "/api/v1/analytics/cookie-config",
+            "/api/v1/categories",
+            "/api/v1/security/policy",
+        ))
         or ((path == "/api/v1/jobs" or path.startswith("/api/v1/jobs/")) and not path.startswith("/api/v1/jobs/my"))
     )
     if (
@@ -178,3 +207,14 @@ async def root():
         "brand_color": settings.BRAND_COLOR,
         "super_admin_email": settings.SUPER_ADMIN_EMAIL
     }
+
+
+@app.get("/api/v1/security/policy", tags=["Security"])
+async def read_public_security_policy(request: Request, response: Response):
+    """Return backend-driven Geo-Restriction & IP Allowlist/Blocklist policy with ETag."""
+    policy = get_public_security_policy()
+    etag = f'W/"{hashlib.sha1(json.dumps(policy, sort_keys=True).encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return policy
