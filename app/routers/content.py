@@ -121,6 +121,25 @@ def _merged(section: str) -> Any:
         if not isinstance(cities, list) or any(str(c).strip().lower() in NON_US_LEGACY_CITIES for c in cities):
             data["cities"] = copy.deepcopy(DEFAULTS["hero"]["cities"])
         data["countries"] = ["USA"]
+    elif section == "site" and isinstance(data, dict) and isinstance(data.get("nav"), list):
+        default_vis_by_href: Dict[str, str] = {}
+        for nav_item in DEFAULTS.get("site", {}).get("nav", []):
+            if nav_item.get("href") and nav_item.get("visibility"):
+                default_vis_by_href[str(nav_item["href"])] = str(nav_item["visibility"])
+            for child in nav_item.get("children") or []:
+                if child.get("href") and child.get("visibility"):
+                    default_vis_by_href[str(child["href"])] = str(child["visibility"])
+
+        for nav_item in data["nav"]:
+            if not isinstance(nav_item, dict):
+                continue
+            if not nav_item.get("visibility") and nav_item.get("href") in default_vis_by_href:
+                nav_item["visibility"] = default_vis_by_href[str(nav_item["href"])]
+            children = nav_item.get("children")
+            if isinstance(children, list):
+                for child in children:
+                    if isinstance(child, dict) and not child.get("visibility") and child.get("href") in default_vis_by_href:
+                        child["visibility"] = default_vis_by_href[str(child["href"])]
     return data
 
 

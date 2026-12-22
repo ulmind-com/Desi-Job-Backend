@@ -33,19 +33,28 @@
         "children": [
           {
             "name": "My Dashboard",
-            "href": "/dashboard"
+            "href": "/dashboard",
+            "visibility": "auth"
           },
           {
             "name": "Post a Task",
-            "href": "/post-job"
+            "href": "/post-job",
+            "visibility": "all"
+          },
+          {
+            "name": "Account Settings",
+            "href": "/dashboard?tab=profile",
+            "visibility": "auth"
           },
           {
             "name": "Sign In",
-            "href": "/login"
+            "href": "/login",
+            "visibility": "guest"
           },
           {
             "name": "Create Account",
-            "href": "/register"
+            "href": "/register",
+            "visibility": "guest"
           }
         ]
       },
