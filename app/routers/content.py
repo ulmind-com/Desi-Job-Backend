@@ -107,7 +107,15 @@ NON_US_LEGACY_CITIES = {"kolkata", "mumbai", "delhi", "bengaluru", "london"}
 
 
 def _merged(section: str) -> Any:
-    data = copy.deepcopy(cache.sections[section]) if section in cache.sections else copy.deepcopy(DEFAULTS[section])
+    default_val = copy.deepcopy(DEFAULTS[section])
+    if section in cache.sections:
+        override = copy.deepcopy(cache.sections[section])
+        if isinstance(default_val, dict) and isinstance(override, dict):
+            data = {**default_val, **override}
+        else:
+            data = override
+    else:
+        data = default_val
     if section == "hero" and isinstance(data, dict):
         cities = data.get("cities")
         if not isinstance(cities, list) or any(str(c).strip().lower() in NON_US_LEGACY_CITIES for c in cities):

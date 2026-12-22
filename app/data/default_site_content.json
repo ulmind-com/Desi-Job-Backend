@@ -275,7 +275,9 @@
     "badge": "Recent Opportunities",
     "title": "Recent Job Posts & Positions",
     "subtitle": "Live verified vacancies with flexible compensation ($/Day, $/Month, $/Hour)",
-    "link_label": "View all openings"
+    "link_label": "View all openings",
+    "view_details_label": "View Details",
+    "apply_now_label": "Apply Now"
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
