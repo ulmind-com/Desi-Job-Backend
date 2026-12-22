@@ -394,6 +394,8 @@ class SecurityPolicyUpdateRequest(BaseModel):
     allowed_countries: Optional[List[str]] = None
     allowed_ips: Optional[List[str]] = None
     block_message: Optional[str] = None
+    persistent_sessions_enabled: Optional[bool] = None
+    session_idle_timeout_minutes: Optional[int] = None
     block_scraper_bots: Optional[bool] = None
     block_automation_tools: Optional[bool] = None
     ignore_bot_visits_in_analytics: Optional[bool] = None

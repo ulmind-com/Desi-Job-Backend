@@ -37,8 +37,8 @@ class Settings(BaseSettings):
     # Security & JWT
     SECRET_KEY: str = os.getenv("SECRET_KEY", "desi-jobs-production-secret-jwt-auth-key-2026-very-secure")
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 365  # 1 year max JWT envelope; idle timeout enforced server-side
-    SESSION_IDLE_TIMEOUT_MINUTES: int = int(os.getenv("SESSION_IDLE_TIMEOUT_MINUTES", "30"))
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 24 * 365 * 5)))  # 5-year persistent login token
+    SESSION_IDLE_TIMEOUT_MINUTES: int = int(os.getenv("SESSION_IDLE_TIMEOUT_MINUTES", "0"))  # 0 = persistent stay-logged-in session
 
     # Firebase Authentication
     FIREBASE_PROJECT_ID: str = os.getenv("FIREBASE_PROJECT_ID", "desi-jobs-440b1")

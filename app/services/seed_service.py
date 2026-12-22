@@ -170,6 +170,8 @@ def _default_security_policy() -> Dict[str, Any]:
         "allowed_ips": [],
         "allowed_ip_meta": {},
         "block_message": "Access to Desi Jobs is currently restricted to authorized regions and approved IP addresses.",
+        "persistent_sessions_enabled": True,
+        "session_idle_timeout_minutes": 0,
         "block_scraper_bots": True,
         "block_automation_tools": True,
         "ignore_bot_visits_in_analytics": True,
@@ -379,6 +381,11 @@ class InMemoryStore:
         ]
         if not isinstance(merged_sec.get("allowed_ip_meta"), dict):
             merged_sec["allowed_ip_meta"] = {}
+        merged_sec["persistent_sessions_enabled"] = bool(merged_sec.get("persistent_sessions_enabled", True))
+        try:
+            merged_sec["session_idle_timeout_minutes"] = max(0, int(merged_sec.get("session_idle_timeout_minutes") or 0))
+        except (TypeError, ValueError):
+            merged_sec["session_idle_timeout_minutes"] = 0
         merged_sec["blocked_bot_agents"] = [
             str(b).strip().lower()
             for b in (merged_sec.get("blocked_bot_agents") or [])

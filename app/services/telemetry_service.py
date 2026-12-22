@@ -485,10 +485,27 @@ def _prune_sessions() -> None:
         store.sessions.pop(k, None)
 
 
+def _effective_session_timeout_minutes() -> int:
+    """Return active idle timeout in minutes (0 means persistent Facebook/Instagram stay-logged-in sessions)."""
+    pol = getattr(store, "security_policy", None) or {}
+    if bool(pol.get("persistent_sessions_enabled", True)):
+        return 0
+    try:
+        mins = max(0, int(pol.get("session_idle_timeout_minutes") or 0))
+    except (TypeError, ValueError):
+        mins = 0
+    if mins > 0:
+        return mins
+    return max(0, int(getattr(settings, "SESSION_IDLE_TIMEOUT_MINUTES", 0) or 0))
+
+
 def sweep_idle_sessions(now: Optional[datetime] = None) -> int:
-    """Expire any active user session that has been idle >= SESSION_IDLE_TIMEOUT_MINUTES (30 mins)."""
+    """Expire any active user session that has been idle >= configured timeout (0 = persistent/disabled)."""
+    timeout_mins = _effective_session_timeout_minutes()
+    if timeout_mins <= 0:
+        return 0
     now = now or _now()
-    timeout_delta = timedelta(minutes=settings.SESSION_IDLE_TIMEOUT_MINUTES)
+    timeout_delta = timedelta(minutes=timeout_mins)
     expired_count = 0
     for sess in store.sessions.values():
         if not sess.get("active", False):
@@ -497,8 +514,8 @@ def sweep_idle_sessions(now: Optional[datetime] = None) -> int:
         if last_act and (now - last_act) >= timeout_delta:
             sess["active"] = False
             sess["terminated_at"] = now.isoformat()
-            sess["terminated_reason"] = "idle_30m_timeout"
-            sess["terminated_by"] = "system_auto_30m"
+            sess["terminated_reason"] = f"idle_{timeout_mins}m_timeout"
+            sess["terminated_by"] = f"system_auto_{timeout_mins}m"
             expired_count += 1
     if expired_count > 0:
         _throttled_save(force=True)
@@ -510,7 +527,7 @@ def create_user_session(
     request: Optional[Request] = None,
     visitor_id: Optional[str] = None,
 ) -> str:
-    """Create a real server-side tracked user session with 30-min idle timeout & geo."""
+    """Create a real server-side tracked user session honoring backend persistence policy."""
     now = _now()
     session_id = f"sess_{uuid.uuid4().hex[:16]}"
     ip = extract_client_ip(request) if request else "unknown"
@@ -521,7 +538,8 @@ def create_user_session(
     if needs_lookup:
         schedule_geo_resolution(ip, cf_country)
 
-    timeout_dt = now + timedelta(minutes=settings.SESSION_IDLE_TIMEOUT_MINUTES)
+    timeout_mins = _effective_session_timeout_minutes()
+    timeout_dt = (now + timedelta(minutes=timeout_mins)).isoformat() if timeout_mins > 0 else None
     sess = {
         "session_id": session_id,
         "user_id": user.get("id"),
@@ -537,7 +555,7 @@ def create_user_session(
         "os": ua_info.get("os"),
         "created_at": now.isoformat(),
         "last_activity_at": now.isoformat(),
-        "expires_idle_at": timeout_dt.isoformat(),
+        "expires_idle_at": timeout_dt,
         "active": True,
         "terminated_at": None,
         "terminated_reason": None,
@@ -554,7 +572,8 @@ def validate_and_touch_session(
     touch_activity: bool = True,
 ) -> Tuple[bool, Optional[str]]:
     """
-    Verify JWT against server-side session state, 30-min idle timeout, and Admin force-logoff.
+    Verify JWT against server-side session state, Admin Force Logoff, and backend session policy.
+    When persistent_sessions_enabled is True (timeout=0), sessions stay signed in across reloads/days.
     Returns (is_valid, error_message).
     """
     now = _now()
@@ -574,35 +593,47 @@ def validate_and_touch_session(
 
     sid = payload.get("sid")
     if not sid:
-        # Legacy token without sid: still honor global idle / force_logout_before
         return True, None
 
     sess = store.sessions.get(sid)
     if not sess:
         return True, None
 
+    timeout_mins = _effective_session_timeout_minutes()
+
     if not sess.get("active", False):
-        reason = sess.get("terminated_reason")
-        if reason == "idle_30m_timeout":
-            return False, "Session expired after 30 minutes of inactivity. Please sign in again."
+        reason = str(sess.get("terminated_reason") or "")
+        # Auto-reactivate sessions that previously hit legacy 30m idle sweep when persistent mode is ON
+        if timeout_mins <= 0 and reason.startswith("idle_"):
+            sess["active"] = True
+            sess["terminated_at"] = None
+            sess["terminated_reason"] = None
+            sess["terminated_by"] = None
+            sess["last_activity_at"] = now.isoformat()
+            sess["expires_idle_at"] = None
+            _throttled_save(force=False)
+            return True, None
+        if reason.startswith("idle_"):
+            return False, f"Session expired after {timeout_mins or 30} minutes of inactivity. Please sign in again."
         if reason == "admin_forced_logoff":
             return False, "You were force-logged off by an administrator. Please sign in again."
         return False, "Session has ended. Please sign in again."
 
-    # Enforce 30-minute idle timeout
-    timeout_delta = timedelta(minutes=settings.SESSION_IDLE_TIMEOUT_MINUTES)
-    last_act = _parse_dt(sess.get("last_activity_at")) or _parse_dt(sess.get("created_at"))
-    if last_act and (now - last_act) >= timeout_delta:
-        sess["active"] = False
-        sess["terminated_at"] = now.isoformat()
-        sess["terminated_reason"] = "idle_30m_timeout"
-        sess["terminated_by"] = "system_auto_30m"
-        _throttled_save(force=True)
-        return False, "Session expired after 30 minutes of inactivity. Please sign in again."
+    # Enforce configured idle timeout only if persistent sessions are disabled (timeout_mins > 0)
+    if timeout_mins > 0:
+        timeout_delta = timedelta(minutes=timeout_mins)
+        last_act = _parse_dt(sess.get("last_activity_at")) or _parse_dt(sess.get("created_at"))
+        if last_act and (now - last_act) >= timeout_delta:
+            sess["active"] = False
+            sess["terminated_at"] = now.isoformat()
+            sess["terminated_reason"] = f"idle_{timeout_mins}m_timeout"
+            sess["terminated_by"] = f"system_auto_{timeout_mins}m"
+            _throttled_save(force=True)
+            return False, f"Session expired after {timeout_mins} minutes of inactivity. Please sign in again."
 
     if touch_activity:
         sess["last_activity_at"] = now.isoformat()
-        sess["expires_idle_at"] = (now + timeout_delta).isoformat()
+        sess["expires_idle_at"] = (now + timedelta(minutes=timeout_mins)).isoformat() if timeout_mins > 0 else None
         _throttled_save(force=False)
 
     return True, None
@@ -965,12 +996,18 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         if "blocked_bot_isps" in src and src.get("blocked_bot_isps") is not None
         else _normalize_str_list(base["blocked_bot_isps"])
     )
+    try:
+        sess_timeout = max(0, int(merged.get("session_idle_timeout_minutes") or 0))
+    except (TypeError, ValueError):
+        sess_timeout = 0
     return {
         "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", False)),
         "allowed_countries": countries or ["US"],
         "allowed_ips": ips,
         "allowed_ip_meta": clean_meta,
         "block_message": str(merged.get("block_message") or base["block_message"]).strip(),
+        "persistent_sessions_enabled": bool(merged.get("persistent_sessions_enabled", True)),
+        "session_idle_timeout_minutes": sess_timeout,
         "block_scraper_bots": bool(merged.get("block_scraper_bots", True)),
         "block_automation_tools": bool(merged.get("block_automation_tools", True)),
         "ignore_bot_visits_in_analytics": bool(merged.get("ignore_bot_visits_in_analytics", True)),
@@ -1027,6 +1064,8 @@ def get_security_policy() -> Dict[str, Any]:
         "allowed_ips": pol["allowed_ips"],
         "allowed_ip_entries": entries,
         "block_message": pol["block_message"],
+        "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
+        "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
         "block_scraper_bots": pol["block_scraper_bots"],
         "block_automation_tools": pol["block_automation_tools"],
         "ignore_bot_visits_in_analytics": pol["ignore_bot_visits_in_analytics"],
@@ -1045,6 +1084,8 @@ def get_public_security_policy() -> Dict[str, Any]:
         "allowed_countries": pol["allowed_countries"],
         "allowed_ips": pol["allowed_ips"],
         "blocked_ips": sorted(str(ip).strip() for ip in (store.blocked_ips or {}).keys() if str(ip).strip()),
+        "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
+        "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
         "block_scraper_bots": pol["block_scraper_bots"],
         "block_automation_tools": pol["block_automation_tools"],
         "ignore_bot_visits_in_analytics": pol["ignore_bot_visits_in_analytics"],
@@ -1063,6 +1104,8 @@ def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") 
         "allowed_countries",
         "allowed_ips",
         "block_message",
+        "persistent_sessions_enabled",
+        "session_idle_timeout_minutes",
         "block_scraper_bots",
         "block_automation_tools",
         "ignore_bot_visits_in_analytics",
@@ -1343,6 +1386,7 @@ def build_admin_traffic_intelligence(
     q_clean = (q or "").strip().lower()
     v_filter = (visitor_filter or "all").strip().lower()
     norm_pol = _normalize_security_policy(store.security_policy)
+    eff_timeout_mins = _effective_session_timeout_minutes()
     allowed_ip_set = set(norm_pol["allowed_ips"])
 
     for prof in store.visitor_profiles.values():
@@ -1360,7 +1404,7 @@ def build_admin_traffic_intelligence(
         sess = store.sessions.get(sid) if sid else None
         session_active = bool(sess and sess.get("active"))
         idle_seconds_left = 0
-        if sess and session_active:
+        if sess and session_active and eff_timeout_mins > 0:
             exp_dt = _parse_dt(sess.get("expires_idle_at"))
             if exp_dt:
                 idle_seconds_left = max(0, int((exp_dt - now).total_seconds()))
@@ -1454,11 +1498,13 @@ def build_admin_traffic_intelligence(
     for sess in store.sessions.values():
         is_act = bool(sess.get("active"))
         idle_left = 0
-        if is_act:
+        if is_act and eff_timeout_mins > 0:
             active_sessions_count += 1
             exp_dt = _parse_dt(sess.get("expires_idle_at"))
             if exp_dt:
                 idle_left = max(0, int((exp_dt - now).total_seconds()))
+        elif is_act:
+            active_sessions_count += 1
         if q_clean:
             s_hay = " ".join(
                 str(x)
@@ -1478,7 +1524,8 @@ def build_admin_traffic_intelligence(
         sessions_all.append({
             **sess,
             "idle_logoff_seconds_left": idle_left,
-            "timeout_minutes": settings.SESSION_IDLE_TIMEOUT_MINUTES,
+            "timeout_minutes": eff_timeout_mins,
+            "persistent_sessions_enabled": bool(norm_pol.get("persistent_sessions_enabled", True)),
         })
     sessions_all.sort(
         key=lambda x: (1 if x.get("active") else 0, _parse_dt(x.get("last_activity_at")) or datetime.min.replace(tzinfo=timezone.utc)),
@@ -1512,7 +1559,8 @@ def build_admin_traffic_intelligence(
             "active_logged_in_sessions": active_sessions_count,
             "blocked_ips_count": len(store.blocked_ips),
             "allowed_ips_count": len(allowed_ip_set),
-            "idle_timeout_minutes": settings.SESSION_IDLE_TIMEOUT_MINUTES,
+            "persistent_sessions_enabled": bool(norm_pol.get("persistent_sessions_enabled", True)),
+            "idle_timeout_minutes": eff_timeout_mins,
             "total_visits": int(store.visits.get("total_visits", 0)),
             "unique_visitors": len(store.visits.get("unique_visitor_ids", [])),
         },

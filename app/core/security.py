@@ -55,7 +55,7 @@ async def get_current_user_payload(credentials: Optional[HTTPAuthorizationCreden
             detail="Invalid or expired access token",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    # Enforce 30-min idle timeout & Admin Force Logoff
+    # Validate active session status, Admin Force Logoff, and backend-driven timeout policy
     from app.services.telemetry_service import validate_and_touch_session
     valid, reason = validate_and_touch_session(payload, touch_activity=True)
     if not valid:
