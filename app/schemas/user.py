@@ -4,6 +4,8 @@ from datetime import datetime
 
 class UserBase(BaseModel):
     name: str
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
     email: EmailStr
     phone: Optional[str] = None
     role: str = "job_seeker"
@@ -19,6 +21,8 @@ class UserBase(BaseModel):
 
 class UserUpdateRequest(BaseModel):
     name: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
     location: Optional[str] = None

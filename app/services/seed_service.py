@@ -200,6 +200,21 @@ def _default_security_policy() -> Dict[str, Any]:
     }
 
 
+def _default_monetization_config() -> Dict[str, Any]:
+    return {
+        "job_contact_free_visible": True,
+        "job_view_quota_enabled": True,
+        "job_free_limit": settings.JOB_VIEW_BATCH_LIMIT,
+        "job_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
+        "job_cooldown_hours": settings.JOB_VIEW_COOLDOWN_HOURS,
+        "candidate_contact_free_visible": True,
+        "candidate_free_contact_limit": 10,
+        "candidate_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
+        "updated_at": None,
+        "updated_by": None,
+    }
+
+
 class InMemoryStore:
     def __init__(self):
         self.users: Dict[str, Dict[str, Any]] = {}
@@ -217,6 +232,7 @@ class InMemoryStore:
         self.cookie_consents: List[Dict[str, Any]] = []
         self.cookie_config: Dict[str, Any] = _default_cookie_config()
         self.security_policy: Dict[str, Any] = _default_security_policy()
+        self.monetization_config: Dict[str, Any] = _default_monetization_config()
         self.job_requests: List[Dict[str, Any]] = []
         self.conversations: Dict[str, Dict[str, Any]] = {}
         self.chat_messages: Dict[str, List[Dict[str, Any]]] = {}
@@ -240,6 +256,7 @@ class InMemoryStore:
             "blocked_ips": self.blocked_ips,
             "cookie_config": self.cookie_config,
             "security_policy": self.security_policy,
+            "monetization_config": self.monetization_config,
             "job_requests": self.job_requests,
             "conversations": self.conversations,
             "chat_messages": self.chat_messages,
@@ -397,6 +414,11 @@ class InMemoryStore:
             if str(s).strip()
         ]
         self.security_policy = merged_sec
+        raw_mon = raw.get("monetization_config") or {}
+        self.monetization_config = {
+            **_default_monetization_config(),
+            **raw_mon,
+        }
         self.job_requests = _deserialize_value(raw.get("job_requests", []))
         self.conversations = _deserialize_value(raw.get("conversations", {}))
         self.chat_messages = _deserialize_value(raw.get("chat_messages", {}))

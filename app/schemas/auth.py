@@ -1,9 +1,11 @@
-from pydantic import BaseModel, EmailStr, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator, model_validator
 from typing import List, Optional
 from app.core.validators import validate_full_name, validate_location, validate_phone
 
 class RegisterRequest(BaseModel):
-    name: str = Field(..., min_length=2, max_length=100)
+    name: Optional[str] = Field(default=None, max_length=100)
+    first_name: Optional[str] = Field(default=None, max_length=60)
+    last_name: Optional[str] = Field(default=None, max_length=60)
     email: EmailStr
     phone: str = Field(..., min_length=7, max_length=30)
     location: str = Field(..., min_length=2, max_length=120)
@@ -11,10 +13,17 @@ class RegisterRequest(BaseModel):
     password: str = Field(..., min_length=6)
     role: str = "job_seeker"  # "job_seeker" or "employer"
 
-    @field_validator("name")
-    @classmethod
-    def check_name(cls, value: str) -> str:
-        return validate_full_name(value)
+    @model_validator(mode="after")
+    def sync_names(self) -> "RegisterRequest":
+        fn = (self.first_name or "").strip()
+        ln = (self.last_name or "").strip()
+        combined = (self.name or "").strip() or f"{fn} {ln}".strip()
+        validated = validate_full_name(combined)
+        self.name = validated
+        parts = validated.split(" ", 1)
+        self.first_name = fn or parts[0]
+        self.last_name = ln or (parts[1] if len(parts) > 1 else "")
+        return self
 
     @field_validator("phone")
     @classmethod
@@ -40,6 +49,8 @@ class LoginRequest(BaseModel):
 class FirebaseVerifyRequest(BaseModel):
     id_token: str
     name: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
     email: Optional[EmailStr] = None
     phone: Optional[str] = None
     location: Optional[str] = None

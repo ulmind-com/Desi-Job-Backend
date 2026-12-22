@@ -2,13 +2,18 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends
+from pydantic import BaseModel, EmailStr
 from app.schemas.application import (
     ApplicationCreate, ApplicationStatusUpdate, ApplicationOut, ApplicationListResponse
 )
 from app.core.pagination import paginate_items
 from app.core.security import require_auth
 from app.services.seed_service import store
-from app.services.email_service import send_application_emails, send_status_update_email
+from app.services.email_service import (
+    send_application_emails,
+    send_forward_to_hiring_manager_email,
+    send_status_update_email,
+)
 from app.services.quota_service import access_job_for_user
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
@@ -120,13 +125,20 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
         
     store.save_state()
     employer_email = store.users.get(employer_id, {}).get("email") if employer_id else None
+    hm_emails = [
+        job.get("hiring_manager_email"),
+        job.get("contact_email"),
+        employer_email,
+    ]
     await send_application_emails(
         applicant_email=req.email,
         applicant_name=req.full_name,
         job_title=job["title"],
         company_name=job["company"],
         job_location=job.get("location", "USA"),
-        employer_email=employer_email,
+        employer_email=hm_emails,
+        applicant_phone=req.phone,
+        cover_letter=req.cover_letter,
     )
     return application
 
@@ -259,3 +271,52 @@ async def withdraw_application(application_id: str, user: dict = Depends(require
         )
     store.save_state()
     return {"message": "Application withdrawn successfully"}
+
+
+class ForwardApplicationRequest(BaseModel):
+    hiring_manager_email: EmailStr
+    hiring_manager_name: str = "Hiring Manager"
+    note: Optional[str] = None
+
+
+@router.post("/{application_id}/forward")
+async def forward_application_to_hiring_manager(
+    application_id: str,
+    req: ForwardApplicationRequest,
+    user: dict = Depends(require_auth),
+):
+    """Forward a candidate's application & phone directly to the actual Hiring Manager."""
+    app = store.applications.get(application_id)
+    if not app:
+        raise HTTPException(status_code=404, detail="Application not found")
+    job = store.jobs.get(app.get("job_id") or "", {})
+    uid = user.get("sub")
+    role = user.get("role")
+    if role not in ("admin", "super_admin") and job.get("employer_id") != uid:
+        raise HTTPException(status_code=403, detail="Unauthorized to forward this application")
+
+    res_snap = app.get("resume_snapshot") or {}
+    summary = res_snap.get("professional_summary") or app.get("cover_letter") or "Applied on Desi Jobs"
+    skills = ", ".join(res_snap.get("skills") or [])
+    body = f"{summary}" + (f"\nSkills: {skills}" if skills else "")
+
+    email_res = await send_forward_to_hiring_manager_email(
+        to_email=str(req.hiring_manager_email),
+        hiring_manager_name=req.hiring_manager_name,
+        subject_title=f"{app.get('job_title', 'Job')} at {app.get('company_name', '')}",
+        candidate_name=app.get("full_name") or "Candidate",
+        candidate_email=app.get("email"),
+        candidate_phone=app.get("phone"),
+        message_body=body,
+        admin_note=req.note,
+    )
+    forwarded_list = app.setdefault("forwarded_to", [])
+    forwarded_list.append({
+        "email": str(req.hiring_manager_email),
+        "name": req.hiring_manager_name,
+        "by": user.get("email"),
+        "at": datetime.now(timezone.utc).isoformat(),
+    })
+    app["updated_at"] = datetime.now(timezone.utc)
+    store.save_state()
+    return {"ok": True, "email_sent": bool(email_res.get("sent")), "application": app}

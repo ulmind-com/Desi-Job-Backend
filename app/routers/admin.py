@@ -3,10 +3,11 @@ from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, EmailStr
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.services.seed_service import store
+from app.services.quota_service import get_monetization_config, update_monetization_config
 from app.services.telemetry_service import (
     add_allowed_ip,
     build_admin_traffic_intelligence,
@@ -21,7 +22,11 @@ from app.services.telemetry_service import (
     update_cookie_config,
     update_security_policy,
 )
-from app.services.email_service import send_email, send_status_update_email
+from app.services.email_service import (
+    send_email,
+    send_forward_to_hiring_manager_email,
+    send_status_update_email,
+)
 from app.schemas.job import JobCreate, JobUpdate
 
 router = APIRouter(prefix="/admin", tags=["Super Admin Panel"])
@@ -1345,6 +1350,9 @@ async def get_admin_job_requests(
             r_copy["job_status"] = job.get("status")
             r_copy["job_title"] = job.get("title") or r_copy.get("job_title")
             r_copy["company"] = job.get("company") or r_copy.get("company")
+            r_copy["hiring_manager_name"] = job.get("hiring_manager_name") or job.get("employer_name")
+            r_copy["hiring_manager_email"] = job.get("hiring_manager_email") or job.get("contact_email")
+            r_copy["hiring_manager_phone"] = job.get("hiring_manager_phone") or job.get("contact_phone")
         items.append(r_copy)
     items.sort(key=lambda x: _parse_dt(x.get("created_at")) or now, reverse=True)
     paged, meta = paginate_items(items, page, limit)
@@ -1466,4 +1474,168 @@ async def get_seo_health(admin: dict = Depends(require_admin)):
             "ga4_connected": False,
             "note": "Organic clicks, impressions, and CTR require connecting Google Search Console / GA4 OAuth credentials; zero simulated metrics are shown.",
         },
+    }
+
+
+class MonetizationConfigUpdateRequest(BaseModel):
+    job_contact_free_visible: Optional[bool] = None
+    job_view_quota_enabled: Optional[bool] = None
+    job_free_limit: Optional[int] = None
+    job_unlock_price_usd: Optional[float] = None
+    job_cooldown_hours: Optional[int] = None
+    candidate_contact_free_visible: Optional[bool] = None
+    candidate_free_contact_limit: Optional[int] = None
+    candidate_unlock_price_usd: Optional[float] = None
+
+
+@router.get("/monetization-config")
+async def admin_get_monetization_config(admin: dict = Depends(require_admin)):
+    return get_monetization_config()
+
+
+@router.put("/monetization-config")
+async def admin_update_monetization_config(
+    req: MonetizationConfigUpdateRequest,
+    admin: dict = Depends(require_admin),
+):
+    updated = update_monetization_config(
+        req.model_dump(exclude_none=True),
+        admin_email=admin.get("email", "admin"),
+    )
+    return {"ok": True, "monetization_config": updated}
+
+
+class AssignHiringManagerRequest(BaseModel):
+    employer_id: Optional[str] = None
+    hiring_manager_name: Optional[str] = None
+    hiring_manager_email: Optional[EmailStr] = None
+    hiring_manager_phone: Optional[str] = None
+    external_apply_url: Optional[str] = None
+
+
+@router.post("/jobs/{job_id}/assign-hiring-manager")
+async def admin_assign_hiring_manager(
+    job_id: str,
+    req: AssignHiringManagerRequest,
+    admin: dict = Depends(require_admin),
+):
+    """Assign a job to an Employer account and/or update its actual Hiring Manager routing details."""
+    job = store.jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    if req.employer_id:
+        emp = store.users.get(req.employer_id)
+        if not emp:
+            raise HTTPException(status_code=404, detail="Target Employer account not found")
+        job["employer_id"] = emp["id"]
+        job["employer_name"] = emp.get("name") or job.get("employer_name")
+        if not req.hiring_manager_email and emp.get("email"):
+            job["hiring_manager_email"] = emp["email"]
+        if not req.hiring_manager_name and emp.get("name"):
+            job["hiring_manager_name"] = emp["name"]
+        if not req.hiring_manager_phone and emp.get("phone"):
+            job["hiring_manager_phone"] = emp["phone"]
+
+    if req.hiring_manager_name is not None:
+        job["hiring_manager_name"] = req.hiring_manager_name.strip() or None
+    if req.hiring_manager_email is not None:
+        job["hiring_manager_email"] = str(req.hiring_manager_email).strip().lower()
+        if not job.get("contact_email"):
+            job["contact_email"] = job["hiring_manager_email"]
+    if req.hiring_manager_phone is not None:
+        job["hiring_manager_phone"] = req.hiring_manager_phone.strip() or None
+        if not job.get("contact_phone") and job["hiring_manager_phone"]:
+            job["contact_phone"] = job["hiring_manager_phone"]
+    if req.external_apply_url is not None:
+        job["external_apply_url"] = req.external_apply_url.strip() or None
+
+    job["updated_at"] = datetime.now(timezone.utc)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin.get("email"),
+        "action": "ASSIGN_HIRING_MANAGER",
+        "resource_type": "JOB",
+        "resource_id": job_id,
+        "details": (
+            f"Updated hiring manager routing for '{job.get('title')}': "
+            f"{job.get('hiring_manager_name') or job.get('employer_name')} "
+            f"({job.get('hiring_manager_email') or 'no email'})"
+        ),
+        "timestamp": datetime.now(timezone.utc),
+    })
+    store.save_state(bump_catalog=True)
+    j_copy = job.copy()
+    j_copy["posted_by"] = _resolve_job_poster(job)
+    return {"ok": True, "job": j_copy}
+
+
+class ForwardJobRequestPayload(BaseModel):
+    hiring_manager_email: EmailStr
+    hiring_manager_name: str = "Hiring Manager"
+    job_id: Optional[str] = None
+    note: Optional[str] = None
+    mark_resolved: bool = True
+
+
+@router.post("/job-requests/{req_id}/forward")
+async def admin_forward_job_request(
+    req_id: str,
+    req: ForwardJobRequestPayload,
+    admin: dict = Depends(require_admin),
+):
+    """Forward a Contact Inquiry or Job Request directly to the actual Hiring Manager by email."""
+    target = next((r for r in store.job_requests if r.get("id") == req_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    matched_job = store.jobs.get(req.job_id or target.get("job_id") or "")
+    subject_title = (
+        f"{matched_job.get('title')} ({matched_job.get('location')})"
+        if matched_job
+        else (target.get("job_title") or target.get("subject") or "Job Inquiry")
+    )
+
+    email_res = await send_forward_to_hiring_manager_email(
+        to_email=str(req.hiring_manager_email),
+        hiring_manager_name=req.hiring_manager_name,
+        subject_title=subject_title,
+        candidate_name=target.get("requester_name") or "Visitor",
+        candidate_email=target.get("requester_email"),
+        candidate_phone=target.get("requester_phone"),
+        message_body=target.get("message") or "",
+        admin_note=req.note,
+    )
+
+    now = datetime.now(timezone.utc)
+    if req.job_id and matched_job and not target.get("job_id"):
+        target["job_id"] = matched_job["id"]
+    forwarded = target.setdefault("forwarded_to", [])
+    forwarded.append({
+        "email": str(req.hiring_manager_email),
+        "name": req.hiring_manager_name,
+        "by": admin.get("email"),
+        "at": now.isoformat(),
+    })
+    note_prefix = f"Forwarded to {req.hiring_manager_name} ({req.hiring_manager_email})"
+    target["admin_note"] = f"{note_prefix} — {req.note.strip()}" if req.note and req.note.strip() else note_prefix
+    if req.mark_resolved:
+        target["status"] = "resolved"
+    target["handled_by"] = admin.get("email")
+    target["updated_at"] = now
+
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin.get("email"),
+        "action": "FORWARD_INQUIRY_TO_HM",
+        "resource_type": "JOB_REQUEST",
+        "resource_id": req_id,
+        "details": f"Forwarded request {req_id} from {target.get('requester_email')} to {req.hiring_manager_email}",
+        "timestamp": now,
+    })
+    store.save_state()
+    return {
+        "ok": True,
+        "email_sent": bool(email_res.get("sent")),
+        "request": target,
     }

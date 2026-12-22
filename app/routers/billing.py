@@ -14,6 +14,8 @@ from app.core.config import settings
 from app.core.security import require_auth
 from app.services.quota_service import (
     check_or_unlock_page,
+    get_candidate_quota_status,
+    get_monetization_config,
     get_quota_status,
     grant_paid_batch,
     record_pending_stripe_session,
@@ -36,6 +38,7 @@ ALLOWED_ORIGINS = {
 class CreateCheckoutRequest(BaseModel):
     return_path: str = "/jobs"
     pending_job_id: Optional[str] = None
+    unlock_type: str = "job"  # "job" or "candidate"
 
 
 class VerifySessionRequest(BaseModel):
@@ -75,10 +78,18 @@ def _require_stripe_secret() -> str:
     return key
 
 
+@router.get("/monetization-config")
+async def read_public_monetization_config():
+    return get_monetization_config()
+
+
 @router.get("/quota")
 async def read_quota(user: dict = Depends(require_auth)):
     user_id = user.get("sub") or ""
-    return get_quota_status(user_id)
+    return {
+        **get_quota_status(user_id),
+        "candidate_quota": get_candidate_quota_status(user_id),
+    }
 
 
 class PageAccessRequest(BaseModel):
@@ -112,8 +123,27 @@ async def create_checkout_session(
     success_url = f"{base_url}{safe_path}?stripe_checkout=success&session_id={{CHECKOUT_SESSION_ID}}"
     cancel_url = f"{base_url}{safe_path}?stripe_checkout=cancelled"
 
-    batch_size = settings.JOB_VIEW_BATCH_LIMIT
-    price_cents = settings.STRIPE_PRICE_USD_CENTS
+    mon_cfg = get_monetization_config()
+    u_type = "candidate" if req.unlock_type == "candidate" else "job"
+    batch_size = (
+        mon_cfg["candidate_free_contact_limit"] if u_type == "candidate" else mon_cfg["job_free_limit"]
+    )
+    price_cents = int(
+        round(
+            (mon_cfg["candidate_unlock_price_usd"] if u_type == "candidate" else mon_cfg["job_unlock_price_usd"])
+            * 100
+        )
+    )
+    product_title = (
+        f"Desi Jobs — Unlock Next {batch_size} Candidate Contacts"
+        if u_type == "candidate"
+        else f"Desi Jobs — Unlock Next {batch_size} Job Details"
+    )
+    product_desc = (
+        f"Unlock Phone & Email contacts for {batch_size} more Job Seekers on HireADesi."
+        if u_type == "candidate"
+        else f"Instant access to view full job details and apply to {batch_size} more jobs on HireADesi. Previously viewed jobs stay unlocked forever."
+    )
 
     form_data = {
         "mode": "payment",
@@ -121,13 +151,11 @@ async def create_checkout_session(
         "cancel_url": cancel_url,
         "line_items[0][price_data][currency]": "usd",
         "line_items[0][price_data][unit_amount]": str(price_cents),
-        "line_items[0][price_data][product_data][name]": f"Desi Jobs — Unlock Next {batch_size} Job Details",
-        "line_items[0][price_data][product_data][description]": (
-            f"Instant access to view full job details and apply to {batch_size} more jobs on HireADesi. "
-            "Previously viewed jobs stay unlocked forever."
-        ),
+        "line_items[0][price_data][product_data][name]": product_title,
+        "line_items[0][price_data][product_data][description]": product_desc,
         "line_items[0][quantity]": "1",
         "metadata[user_id]": user_id,
+        "metadata[unlock_type]": u_type,
         "metadata[unlock_batch]": str(batch_size),
         "metadata[pending_job_id]": req.pending_job_id or "",
     }
@@ -156,7 +184,7 @@ async def create_checkout_session(
     if not session_id or not checkout_url:
         raise HTTPException(status_code=502, detail="Stripe returned an incomplete checkout session")
 
-    record_pending_stripe_session(user_id, session_id, req.pending_job_id)
+    record_pending_stripe_session(user_id, session_id, req.pending_job_id, unlock_type=u_type)
     return {"checkout_url": checkout_url, "session_id": session_id}
 
 
@@ -189,11 +217,19 @@ async def verify_checkout_session(
     if session.get("payment_status") != "paid" or session.get("status") != "complete":
         raise HTTPException(status_code=402, detail="Payment has not been completed yet")
 
-    amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)
-    if amount_total < settings.STRIPE_PRICE_USD_CENTS:
+    u_type = "candidate" if metadata.get("unlock_type") == "candidate" else "job"
+    mon_cfg = get_monetization_config()
+    expected_cents = int(
+        round(
+            (mon_cfg["candidate_unlock_price_usd"] if u_type == "candidate" else mon_cfg["job_unlock_price_usd"])
+            * 100
+        )
+    )
+    amount_total = int(session.get("amount_total") or expected_cents)
+    if amount_total < expected_cents:
         raise HTTPException(status_code=400, detail="Payment amount does not match required unlock fee")
 
-    newly_credited, quota = grant_paid_batch(user_id, session_id, amount_total)
+    newly_credited, quota = grant_paid_batch(user_id, session_id, amount_total, unlock_type=u_type)
     return {
         "credited": True,
         "newly_credited": newly_credited,
@@ -240,8 +276,9 @@ async def stripe_webhook(request: Request):
             session_id = session.get("id") or ""
             metadata = session.get("metadata") or {}
             user_id = metadata.get("user_id") or ""
+            u_type = "candidate" if metadata.get("unlock_type") == "candidate" else "job"
             amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)
             if session_id and user_id:
-                grant_paid_batch(user_id, session_id, amount_total)
+                grant_paid_batch(user_id, session_id, amount_total, unlock_type=u_type)
 
     return {"received": True}

@@ -11,6 +11,13 @@ from app.core.validators import (
     validate_phone,
 )
 from app.routers.locations import resolve_us_state
+from app.services.quota_service import (
+    get_candidate_quota_status,
+    get_monetization_config,
+    mask_email,
+    mask_phone,
+    unlock_candidate_for_employer,
+)
 from app.services.seed_service import store
 
 router = APIRouter(prefix="/users", tags=["Users"])
@@ -45,6 +52,10 @@ async def get_my_profile(payload: dict = Depends(get_current_user_payload)):
         raise HTTPException(status_code=404, detail="User not found")
     safe = user.copy()
     safe.pop("hashed_password", None)
+    full = str(safe.get("name") or "").strip()
+    parts = full.split(" ", 1) if full else [""]
+    safe.setdefault("first_name", parts[0] if parts else "")
+    safe.setdefault("last_name", parts[1] if len(parts) > 1 else "")
     return safe
 
 
@@ -56,9 +67,18 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
         raise HTTPException(status_code=404, detail="User not found")
 
     update_data = req.model_dump(exclude_unset=True)
+    if ("first_name" in update_data or "last_name" in update_data) and "name" not in update_data:
+        fn = str(update_data.get("first_name") if "first_name" in update_data else user.get("first_name") or "").strip()
+        ln = str(update_data.get("last_name") if "last_name" in update_data else user.get("last_name") or "").strip()
+        combined = f"{fn} {ln}".strip()
+        if combined:
+            update_data["name"] = combined
     if "name" in update_data:
         try:
             update_data["name"] = validate_full_name(update_data["name"])
+            parts = update_data["name"].split(" ", 1)
+            update_data.setdefault("first_name", parts[0])
+            update_data.setdefault("last_name", parts[1] if len(parts) > 1 else "")
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if "phone" in update_data:
@@ -130,6 +150,12 @@ async def search_candidates_for_employer(
     curr_clean = (current_location or "").strip()
     req_clean = (required_location or "").strip()
 
+    caller_id = str(payload.get("sub") or "")
+    mon_cfg = get_monetization_config()
+    cand_quota = get_candidate_quota_status(caller_id)
+    unlocked_set = set(cand_quota.get("unlocked_candidate_ids") or [])
+    free_visible = bool(mon_cfg.get("candidate_contact_free_visible", True)) or caller_role in ("admin", "super_admin")
+
     matched_items = []
     for u in store.users.values():
         if u.get("role") != "job_seeker" or not u.get("is_active", True):
@@ -169,11 +195,20 @@ async def search_candidates_for_employer(
             if q_clean not in haystack:
                 continue
 
+        full_name = str(u.get("name") or "Candidate").strip()
+        name_parts = full_name.split(" ", 1) if full_name else ["Candidate"]
+        fn = (u.get("first_name") or name_parts[0]).strip()
+        ln = (u.get("last_name") or (name_parts[1] if len(name_parts) > 1 else "")).strip()
+        is_unlocked = free_visible or (u["id"] in unlocked_set)
+
         matched_items.append({
             "id": u["id"],
-            "name": u.get("name") or "Candidate",
-            "email": u.get("email") or "",
-            "phone": u.get("phone") or "",
+            "name": full_name,
+            "first_name": fn,
+            "last_name": ln,
+            "email": (u.get("email") or "") if is_unlocked else mask_email(u.get("email")),
+            "phone": (u.get("phone") or "") if is_unlocked else mask_phone(u.get("phone")),
+            "contact_unlocked": is_unlocked,
             "avatar_url": u.get("avatar_url"),
             "headline": u.get("headline") or "Job Seeker",
             "location": u_loc if is_valid_location(u_loc) else "",
@@ -202,6 +237,45 @@ async def search_candidates_for_employer(
         "page": page,
         "limit": limit,
         "total_pages": total_pages,
+        "monetization": cand_quota,
+    }
+
+
+@router.post("/candidates/{candidate_id}/unlock")
+async def unlock_candidate_contact(
+    candidate_id: str,
+    payload: dict = Depends(get_current_user_payload),
+):
+    """Unlock a candidate's full Phone & Email under backend-configurable monetization limits."""
+    caller_role = str(payload.get("role") or "")
+    if caller_role not in ("employer", "admin", "super_admin"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Employers / Recruiters can unlock candidate contacts.",
+        )
+    cand = store.users.get(candidate_id)
+    if not cand or cand.get("role") != "job_seeker":
+        raise HTTPException(status_code=404, detail="Candidate not found")
+
+    caller_id = str(payload.get("sub") or "")
+    allowed, already_unlocked, quota = unlock_candidate_for_employer(caller_id, candidate_id, caller_role)
+    if not allowed:
+        return {
+            "allowed": False,
+            "already_unlocked": False,
+            "reason": "candidate_quota_exceeded",
+            "quota": quota,
+        }
+    return {
+        "allowed": True,
+        "already_unlocked": already_unlocked,
+        "candidate": {
+            "id": cand["id"],
+            "name": cand.get("name"),
+            "phone": cand.get("phone") or "",
+            "email": cand.get("email") or "",
+        },
+        "quota": quota,
     }
 
 

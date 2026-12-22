@@ -2,7 +2,79 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from app.core.config import settings
-from app.services.seed_service import store
+from app.services.seed_service import _default_monetization_config, store
+
+
+def get_monetization_config() -> Dict[str, Any]:
+    """Return normalized backend monetization settings (zero hardcoding)."""
+    base = _default_monetization_config()
+    raw = getattr(store, "monetization_config", None) or {}
+    merged = {**base, **raw}
+    return {
+        "job_contact_free_visible": bool(merged.get("job_contact_free_visible", True)),
+        "job_view_quota_enabled": bool(merged.get("job_view_quota_enabled", True)),
+        "job_free_limit": max(1, int(merged.get("job_free_limit") or base["job_free_limit"])),
+        "job_unlock_price_usd": max(0.5, float(merged.get("job_unlock_price_usd") or base["job_unlock_price_usd"])),
+        "job_cooldown_hours": max(1, int(merged.get("job_cooldown_hours") or base["job_cooldown_hours"])),
+        "candidate_contact_free_visible": bool(merged.get("candidate_contact_free_visible", True)),
+        "candidate_free_contact_limit": max(1, int(merged.get("candidate_free_contact_limit") or base["candidate_free_contact_limit"])),
+        "candidate_unlock_price_usd": max(0.5, float(merged.get("candidate_unlock_price_usd") or base["candidate_unlock_price_usd"])),
+        "updated_at": merged.get("updated_at"),
+        "updated_by": merged.get("updated_by"),
+    }
+
+
+def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admin") -> Dict[str, Any]:
+    """Persist monetization & contact visibility policy from Admin panel."""
+    cur = get_monetization_config()
+    for k in (
+        "job_contact_free_visible",
+        "job_view_quota_enabled",
+        "job_free_limit",
+        "job_unlock_price_usd",
+        "job_cooldown_hours",
+        "candidate_contact_free_visible",
+        "candidate_free_contact_limit",
+        "candidate_unlock_price_usd",
+    ):
+        if k in updates and updates[k] is not None:
+            cur[k] = updates[k]
+    cur["updated_at"] = datetime.now(timezone.utc).isoformat()
+    cur["updated_by"] = admin_email
+    store.monetization_config = cur
+    store.audit_logs.append({
+        "id": f"mon_{int(datetime.now(timezone.utc).timestamp())}",
+        "admin_email": admin_email,
+        "action": "UPDATE_MONETIZATION_CONFIG",
+        "resource_type": "SETTINGS",
+        "resource_id": "monetization_config",
+        "details": (
+            f"CandidateContactFree={cur['candidate_contact_free_visible']} (limit={cur['candidate_free_contact_limit']}), "
+            f"JobContactFree={cur['job_contact_free_visible']}, JobLimit={cur['job_free_limit']}"
+        ),
+        "timestamp": datetime.now(timezone.utc),
+    })
+    store.save_state(immediate=True, scope="core")
+    return get_monetization_config()
+
+
+def mask_phone(phone: Optional[str]) -> str:
+    raw = (phone or "").strip()
+    if not raw:
+        return ""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    if len(digits) >= 4:
+        return f"***-***-{digits[-4:]}"
+    return "Locked"
+
+
+def mask_email(email: Optional[str]) -> str:
+    raw = (email or "").strip()
+    if "@" not in raw:
+        return "Locked"
+    local, dom = raw.split("@", 1)
+    prefix = local[:2] if len(local) >= 2 else local[:1]
+    return f"{prefix}***@{dom}"
 
 
 def _parse_iso(value: Optional[str]) -> Optional[datetime]:
@@ -19,11 +91,13 @@ def _parse_iso(value: Optional[str]) -> Optional[datetime]:
 
 def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
     """Ensure a user dict has a valid persistent job_quota structure."""
+    cfg = get_monetization_config()
+    batch_limit = cfg["job_free_limit"]
     q = user.get("job_quota")
     if not isinstance(q, dict):
         q = {
             "unlocked_job_ids": [],
-            "credits_remaining": settings.JOB_VIEW_BATCH_LIMIT,
+            "credits_remaining": batch_limit,
             "max_unlocked_page": 1,
             "cooldown_until": None,
             "total_paid_unlocks": 0,
@@ -33,7 +107,7 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
     else:
         q.setdefault("unlocked_job_ids", [])
         if q.get("credits_remaining") is None:
-            q["credits_remaining"] = settings.JOB_VIEW_BATCH_LIMIT
+            q["credits_remaining"] = batch_limit
         if q.get("max_unlocked_page") is None:
             q["max_unlocked_page"] = 1
         q.setdefault("cooldown_until", None)
@@ -43,13 +117,71 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
     return q
 
 
+def ensure_candidate_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure employer dict has a valid persistent candidate contact unlock quota."""
+    cfg = get_monetization_config()
+    cq = user.get("candidate_quota")
+    if not isinstance(cq, dict):
+        cq = {
+            "unlocked_candidate_ids": [],
+            "credits_remaining": cfg["candidate_free_contact_limit"],
+            "total_paid_unlocks": 0,
+            "stripe_sessions": {},
+        }
+        user["candidate_quota"] = cq
+    else:
+        cq.setdefault("unlocked_candidate_ids", [])
+        if cq.get("credits_remaining") is None:
+            cq["credits_remaining"] = cfg["candidate_free_contact_limit"]
+        cq.setdefault("total_paid_unlocks", 0)
+        if not isinstance(cq.get("stripe_sessions"), dict):
+            cq["stripe_sessions"] = {}
+    return cq
+
+
+def get_candidate_quota_status(user_id: str) -> Dict[str, Any]:
+    cfg = get_monetization_config()
+    user = store.users.get(user_id)
+    cq = ensure_candidate_quota_record(user) if user else {"unlocked_candidate_ids": [], "credits_remaining": cfg["candidate_free_contact_limit"], "total_paid_unlocks": 0}
+    return {
+        "free_visible": cfg["candidate_contact_free_visible"],
+        "credits_remaining": max(0, int(cq.get("credits_remaining", 0))),
+        "batch_size": cfg["candidate_free_contact_limit"],
+        "unlocked_count": len(cq.get("unlocked_candidate_ids") or []),
+        "unlocked_candidate_ids": list(cq.get("unlocked_candidate_ids") or []),
+        "unlock_price_usd": cfg["candidate_unlock_price_usd"],
+        "total_paid_unlocks": int(cq.get("total_paid_unlocks", 0)),
+        "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+    }
+
+
+def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
+    cfg = get_monetization_config()
+    user = store.users.get(employer_id)
+    if not user:
+        return False, False, get_candidate_quota_status(employer_id)
+    if cfg["candidate_contact_free_visible"] or employer_role in ("admin", "super_admin"):
+        return True, True, get_candidate_quota_status(employer_id)
+    cq = ensure_candidate_quota_record(user)
+    if candidate_id in cq["unlocked_candidate_ids"]:
+        return True, True, get_candidate_quota_status(employer_id)
+    credits = max(0, int(cq.get("credits_remaining", 0)))
+    if credits > 0:
+        cq["unlocked_candidate_ids"].append(candidate_id)
+        cq["credits_remaining"] = credits - 1
+        store.save_state(immediate=False, scope="core")
+        return True, False, get_candidate_quota_status(employer_id)
+    return False, False, get_candidate_quota_status(employer_id)
+
+
 def _refresh_cooldown_if_expired(q: Dict[str, Any], now: Optional[datetime] = None) -> bool:
-    """Reset credits to full batch size and unlock +1 search page once the 24h cooldown expires."""
+    """Reset credits to full batch size and unlock +1 search page once cooldown expires."""
     now = now or datetime.now(timezone.utc)
+    cfg = get_monetization_config()
     cooldown_dt = _parse_iso(q.get("cooldown_until"))
     if cooldown_dt is not None and now >= cooldown_dt:
         if int(q.get("credits_remaining", 0)) <= 0:
-            q["credits_remaining"] = settings.JOB_VIEW_BATCH_LIMIT
+            q["credits_remaining"] = cfg["job_free_limit"]
         q["max_unlocked_page"] = int(q.get("max_unlocked_page", 1)) + 1
         q["cooldown_until"] = None
         return True
@@ -58,6 +190,7 @@ def _refresh_cooldown_if_expired(q: Dict[str, Any], now: Optional[datetime] = No
 
 def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
     now = datetime.now(timezone.utc)
+    cfg = get_monetization_config()
     q = ensure_quota_record(user)
     if _refresh_cooldown_if_expired(q, now):
         store.save_state(immediate=False, scope="core")
@@ -68,30 +201,33 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         seconds_remaining = max(0, int((cooldown_dt - now).total_seconds()))
 
     credits_remaining = max(0, int(q.get("credits_remaining", 0)))
-    is_locked = seconds_remaining > 0 and credits_remaining <= 0
+    is_locked = cfg["job_view_quota_enabled"] and seconds_remaining > 0 and credits_remaining <= 0
 
     return {
         "credits_remaining": credits_remaining,
-        "batch_size": settings.JOB_VIEW_BATCH_LIMIT,
+        "batch_size": cfg["job_free_limit"],
         "max_unlocked_page": max(1, int(q.get("max_unlocked_page", 1))),
         "unlocked_count": len(q["unlocked_job_ids"]),
         "unlocked_job_ids": list(q["unlocked_job_ids"]),
         "cooldown_until": q.get("cooldown_until"),
         "seconds_remaining": seconds_remaining,
         "is_locked": is_locked,
-        "page_locked": seconds_remaining > 0,
-        "unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
+        "page_locked": cfg["job_view_quota_enabled"] and seconds_remaining > 0,
+        "unlock_price_usd": cfg["job_unlock_price_usd"],
+        "job_contact_free_visible": cfg["job_contact_free_visible"],
+        "candidate_contact_free_visible": cfg["candidate_contact_free_visible"],
         "total_paid_unlocks": int(q.get("total_paid_unlocks", 0)),
         "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
     }
 
 
 def get_quota_status(user_id: str) -> Dict[str, Any]:
+    cfg = get_monetization_config()
     user = store.users.get(user_id)
     if not user:
         return {
-            "credits_remaining": settings.JOB_VIEW_BATCH_LIMIT,
-            "batch_size": settings.JOB_VIEW_BATCH_LIMIT,
+            "credits_remaining": cfg["job_free_limit"],
+            "batch_size": cfg["job_free_limit"],
             "max_unlocked_page": 1,
             "unlocked_count": 0,
             "unlocked_job_ids": [],
@@ -99,7 +235,9 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
             "seconds_remaining": 0,
             "is_locked": False,
             "page_locked": False,
-            "unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
+            "unlock_price_usd": cfg["job_unlock_price_usd"],
+            "job_contact_free_visible": cfg["job_contact_free_visible"],
+            "candidate_contact_free_visible": cfg["candidate_contact_free_visible"],
             "total_paid_unlocks": 0,
             "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
         }
@@ -112,23 +250,18 @@ def access_job_for_user(
     user_role: str,
     job: Dict[str, Any],
 ) -> Tuple[bool, bool, Dict[str, Any]]:
-    """
-    Attempt to unlock/view full details for a job.
-    Previously unlocked jobs are ALWAYS allowed without consuming credits.
-    Returns (allowed, already_unlocked, quota_payload).
-    """
+    """Attempt to unlock/view full details for a job."""
+    cfg = get_monetization_config()
     user = store.users.get(user_id)
     if not user:
         return False, False, get_quota_status(user_id)
 
-    # Super-admins and the employer who posted the job are exempt from quota on that listing
-    if user_role in ("admin", "super_admin") or job.get("employer_id") == user_id:
+    if not cfg["job_view_quota_enabled"] or user_role in ("admin", "super_admin") or job.get("employer_id") == user_id:
         return True, True, build_quota_payload(user)
 
     now = datetime.now(timezone.utc)
     q = ensure_quota_record(user)
 
-    # Rule: Previously unlocked jobs remain accessible forever at no cost
     if job_id in q["unlocked_job_ids"]:
         return True, True, build_quota_payload(user)
 
@@ -141,7 +274,7 @@ def access_job_for_user(
         q["credits_remaining"] = credits
         if credits == 0 and not q.get("cooldown_until"):
             q["cooldown_until"] = (
-                now + timedelta(hours=settings.JOB_VIEW_COOLDOWN_HOURS)
+                now + timedelta(hours=cfg["job_cooldown_hours"])
             ).isoformat()
 
         job["views_count"] = int(job.get("views_count", 0)) + 1
@@ -154,15 +287,11 @@ def access_job_for_user(
 
 
 def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker") -> Tuple[bool, Dict[str, Any]]:
-    """
-    Verify if user can browse search results page `page` (10 jobs per page).
-    Page 1 (first 10 jobs) and all previously unlocked pages stay accessible.
-    Requesting Next page beyond `max_unlocked_page` enforces the 24h wait or $10 unlock gate.
-    """
+    cfg = get_monetization_config()
     user = store.users.get(user_id)
     if not user:
         return False, get_quota_status(user_id)
-    if user_role in ("admin", "super_admin") or page <= 1:
+    if not cfg["job_view_quota_enabled"] or user_role in ("admin", "super_admin") or page <= 1:
         return True, build_quota_payload(user)
 
     now = datetime.now(timezone.utc)
@@ -175,10 +304,9 @@ def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker")
             store.save_state(immediate=False, scope="core")
         return True, build_quota_payload(user)
 
-    # Start 24-hour cooldown timer if not already running
     if not q.get("cooldown_until"):
         q["cooldown_until"] = (
-            now + timedelta(hours=settings.JOB_VIEW_COOLDOWN_HOURS)
+            now + timedelta(hours=cfg["job_cooldown_hours"])
         ).isoformat()
         changed = True
 
@@ -187,16 +315,24 @@ def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker")
     return False, build_quota_payload(user)
 
 
-def record_pending_stripe_session(user_id: str, session_id: str, pending_job_id: Optional[str] = None) -> None:
+def record_pending_stripe_session(user_id: str, session_id: str, pending_job_id: Optional[str] = None, unlock_type: str = "job") -> None:
     user = store.users.get(user_id)
     if not user:
         return
-    q = ensure_quota_record(user)
-    q["stripe_sessions"][session_id] = {
-        "status": "pending",
-        "pending_job_id": pending_job_id,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-    }
+    if unlock_type == "candidate":
+        cq = ensure_candidate_quota_record(user)
+        cq["stripe_sessions"][session_id] = {
+            "status": "pending",
+            "pending_candidate_id": pending_job_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+    else:
+        q = ensure_quota_record(user)
+        q["stripe_sessions"][session_id] = {
+            "status": "pending",
+            "pending_job_id": pending_job_id,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
     store.save_state(immediate=True, scope="core")
 
 
@@ -204,21 +340,34 @@ def grant_paid_batch(
     user_id: str,
     session_id: str,
     amount_cents: int = 1000,
+    unlock_type: str = "job",
 ) -> Tuple[bool, Dict[str, Any]]:
-    """
-    Idempotently grant +10 job views and clear 24h cooldown after Stripe confirms payment.
-    Returns (newly_credited, quota_payload).
-    """
+    cfg = get_monetization_config()
     user = store.users.get(user_id)
     if not user:
         return False, get_quota_status(user_id)
+
+    if unlock_type == "candidate":
+        cq = ensure_candidate_quota_record(user)
+        existing = cq["stripe_sessions"].get(session_id)
+        if isinstance(existing, dict) and existing.get("status") == "credited":
+            return False, get_candidate_quota_status(user_id)
+        cq["credits_remaining"] = max(0, int(cq.get("credits_remaining", 0))) + cfg["candidate_free_contact_limit"]
+        cq["total_paid_unlocks"] = int(cq.get("total_paid_unlocks", 0)) + 1
+        cq["stripe_sessions"][session_id] = {
+            "status": "credited",
+            "amount_cents": amount_cents,
+            "credited_at": datetime.now(timezone.utc).isoformat(),
+        }
+        store.save_state(immediate=True, scope="core")
+        return True, get_candidate_quota_status(user_id)
 
     q = ensure_quota_record(user)
     existing = q["stripe_sessions"].get(session_id)
     if isinstance(existing, dict) and existing.get("status") == "credited":
         return False, build_quota_payload(user)
 
-    q["credits_remaining"] = max(0, int(q.get("credits_remaining", 0))) + settings.JOB_VIEW_BATCH_LIMIT
+    q["credits_remaining"] = max(0, int(q.get("credits_remaining", 0))) + cfg["job_free_limit"]
     q["max_unlocked_page"] = max(1, int(q.get("max_unlocked_page", 1))) + 1
     q["cooldown_until"] = None
     q["total_paid_unlocks"] = int(q.get("total_paid_unlocks", 0)) + 1

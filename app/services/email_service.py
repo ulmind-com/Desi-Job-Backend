@@ -95,7 +95,9 @@ async def send_application_emails(
     job_title: str,
     company_name: str,
     job_location: str,
-    employer_email: Optional[str] = None,
+    employer_email: Optional[Union[str, List[str]]] = None,
+    applicant_phone: Optional[str] = None,
+    cover_letter: Optional[str] = None,
 ) -> None:
     tasks = []
     if applicant_email:
@@ -114,18 +116,27 @@ async def send_application_emails(
             )
         )
 
-    if employer_email:
+    raw_recipients = (
+        [employer_email] if isinstance(employer_email, str) else list(employer_email or [])
+    )
+    hm_recipients = list(dict.fromkeys([str(r).strip() for r in raw_recipients if str(r or "").strip()]))
+    if hm_recipients:
+        phone_line = f"<p><strong>Candidate Phone:</strong> {applicant_phone}</p>" if applicant_phone else ""
+        cover_line = f"<p><strong>Message / Cover Note:</strong><br/>{cover_letter}</p>" if cover_letter else ""
         employer_html = _simple_html(
             f"""
-            <p>Hello,</p>
-            <p><strong>{applicant_name}</strong> ({applicant_email}) applied for your job posting <strong>{job_title}</strong> ({job_location}).</p>
-            <p>Sign in to Desi Jobs to view their details and resume.</p>
+            <p>Hello Hiring Manager,</p>
+            <p><strong>{applicant_name}</strong> applied for <strong>{job_title}</strong> at <strong>{company_name}</strong> ({job_location}).</p>
+            <p><strong>Email:</strong> {applicant_email or 'N/A'}</p>
+            {phone_line}
+            {cover_line}
+            <p>You can reply directly to this email to contact the candidate, or manage all applicants inside Desi Jobs.</p>
             """
         )
         tasks.append(
             send_email(
-                to=employer_email,
-                subject=f"New Application: {applicant_name} for {job_title}",
+                to=hm_recipients,
+                subject=f"New Candidate: {applicant_name} for {job_title}",
                 html=employer_html,
                 reply_to=applicant_email or None,
             )
@@ -133,6 +144,39 @@ async def send_application_emails(
 
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def send_forward_to_hiring_manager_email(
+    *,
+    to_email: str,
+    hiring_manager_name: str,
+    subject_title: str,
+    candidate_name: str,
+    candidate_email: Optional[str],
+    candidate_phone: Optional[str],
+    message_body: str,
+    admin_note: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Forward a candidate profile, job inquiry, or application directly to an actual Hiring Manager."""
+    note_html = f"<p><strong>Admin Note:</strong> {admin_note}</p>" if admin_note else ""
+    html = _simple_html(
+        f"""
+        <p>Hi {hiring_manager_name or 'Hiring Manager'},</p>
+        <p>Desi Jobs has forwarded a candidate / inquiry for <strong>{subject_title}</strong>:</p>
+        <p><strong>Candidate Name:</strong> {candidate_name or 'Applicant'}</p>
+        <p><strong>Email:</strong> {candidate_email or 'N/A'}</p>
+        <p><strong>Phone:</strong> {candidate_phone or 'N/A'}</p>
+        <p><strong>Details / Message:</strong><br/>{message_body or 'No additional message.'}</p>
+        {note_html}
+        <p>You can reply directly to this email to reach the candidate.</p>
+        """
+    )
+    return await send_email(
+        to=to_email,
+        subject=f"Desi Jobs Candidate Lead: {subject_title} ({candidate_name})",
+        html=html,
+        reply_to=candidate_email or None,
+    )
 
 
 async def send_status_update_email(

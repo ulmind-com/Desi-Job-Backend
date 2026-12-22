@@ -34,9 +34,13 @@ class JobBase(BaseModel):
     max_experience_years: int = 5
     education_required: Optional[str] = "Bachelor's Degree or Equivalent"
     
-    # Contact & Application
+    # Contact & Hiring Manager Routing
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
+    hiring_manager_name: Optional[str] = None
+    hiring_manager_email: Optional[str] = None
+    hiring_manager_phone: Optional[str] = None
+    external_apply_url: Optional[str] = None
     deadline: Optional[datetime] = None
 
 class JobCreate(JobBase):
@@ -64,6 +68,10 @@ class JobUpdate(BaseModel):
     experience_level: Optional[str] = None
     contact_email: Optional[str] = None
     contact_phone: Optional[str] = None
+    hiring_manager_name: Optional[str] = None
+    hiring_manager_email: Optional[str] = None
+    hiring_manager_phone: Optional[str] = None
+    external_apply_url: Optional[str] = None
     status: Optional[str] = None
     closure_reason: Optional[str] = None
     closed_at: Optional[datetime] = None

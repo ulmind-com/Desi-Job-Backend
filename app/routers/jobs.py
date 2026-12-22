@@ -18,7 +18,7 @@ from app.core.security import get_current_user_payload, require_auth
 from app.services.seed_service import store
 from app.services.grok_service import analyze_duplicate_job
 from app.services.semantic_search import expand_query, score_job_semantic
-from app.services.quota_service import access_job_for_user
+from app.services.quota_service import access_job_for_user, get_monetization_config, mask_email, mask_phone
 from app.services.email_service import trigger_email_background, _simple_html
 from app.routers.locations import resolve_us_state
 
@@ -316,10 +316,38 @@ async def access_job_details(job_id: str, user: dict = Depends(require_auth)):
 
     enriched_job = job.copy()
     employer = store.users.get(job.get("employer_id") or "", {})
-    if not enriched_job.get("contact_phone") and employer.get("phone"):
-        enriched_job["contact_phone"] = employer["phone"]
-    if not enriched_job.get("contact_email") and employer.get("email"):
-        enriched_job["contact_email"] = employer["email"]
+    raw_phone = (
+        enriched_job.get("hiring_manager_phone")
+        or enriched_job.get("contact_phone")
+        or employer.get("phone")
+        or ""
+    )
+    raw_email = (
+        enriched_job.get("hiring_manager_email")
+        or enriched_job.get("contact_email")
+        or employer.get("email")
+        or ""
+    )
+    mon_cfg = get_monetization_config()
+    has_applied = any(
+        a.get("job_id") == job_id and a.get("user_id") == user_id
+        for a in store.applications.values()
+    )
+    contact_visible = (
+        bool(mon_cfg.get("job_contact_free_visible", True))
+        or user_role in ("admin", "super_admin")
+        or job.get("employer_id") == user_id
+        or has_applied
+    )
+    enriched_job["contact_visible"] = contact_visible
+    if contact_visible:
+        enriched_job["contact_phone"] = raw_phone or None
+        enriched_job["contact_email"] = raw_email or None
+    else:
+        enriched_job["contact_phone"] = mask_phone(raw_phone) if raw_phone else None
+        enriched_job["contact_email"] = mask_email(raw_email) if raw_email else None
+        enriched_job["hiring_manager_phone"] = None
+        enriched_job["hiring_manager_email"] = None
 
     return {
         "allowed": True,

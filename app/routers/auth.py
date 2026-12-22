@@ -33,10 +33,25 @@ from app.services.telemetry_service import (
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+def _split_names(full_name: Optional[str], first_name: Optional[str] = None, last_name: Optional[str] = None) -> tuple[str, str, str]:
+    fn = (first_name or "").strip()
+    ln = (last_name or "").strip()
+    full = (full_name or "").strip() or f"{fn} {ln}".strip()
+    parts = full.split(" ", 1) if full else [""]
+    return (
+        full,
+        fn or (parts[0] if parts else ""),
+        ln or (parts[1] if len(parts) > 1 else ""),
+    )
+
+
 def _user_auth_payload(user: dict) -> dict:
+    full, fn, ln = _split_names(user.get("name"), user.get("first_name"), user.get("last_name"))
     return {
         "id": user["id"],
-        "name": user["name"],
+        "name": full,
+        "first_name": fn,
+        "last_name": ln,
         "email": user["email"],
         "role": user["role"],
         "avatar_url": user.get("avatar_url"),
@@ -70,9 +85,12 @@ async def register(req: RegisterRequest, request: Request):
         preferred_location = validate_location(preferred_location)
 
     user_id = f"user_{uuid.uuid4().hex[:12]}"
+    full_name, first_name, last_name = _split_names(req.name, req.first_name, req.last_name)
     new_user = {
         "id": user_id,
-        "name": req.name,
+        "name": full_name,
+        "first_name": first_name,
+        "last_name": last_name,
         "email": req.email.lower(),
         "phone": req.phone,
         "hashed_password": get_password_hash(req.password),
@@ -273,9 +291,12 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
         user_id = f"user_{uuid.uuid4().hex[:12]}"
+        full_n, first_n, last_n = _split_names(validated_name, req.first_name, req.last_name)
         user = {
             "id": user_id,
-            "name": validated_name,
+            "name": full_n,
+            "first_name": first_n,
+            "last_name": last_n,
             "email": email,
             "phone": validated_phone,
             "hashed_password": "",
