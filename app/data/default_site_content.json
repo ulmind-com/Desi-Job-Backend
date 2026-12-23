@@ -340,6 +340,18 @@
     "view_details_label": "View Details",
     "apply_now_label": "Apply Now"
   },
+  "jobs_search": {
+    "search_placeholder": "Search by title, store, hotel, skill, or city...",
+    "search_button": "Search",
+    "results_label": "results",
+    "all_usa_label": "All United States",
+    "early_applicant_label": "Be an early applicant",
+    "active_review_label": "Actively reviewing applicants",
+    "apply_cta_label": "Easy Apply",
+    "full_view_label": "Open Full View",
+    "empty_title": "No jobs matched your criteria",
+    "empty_subtitle": "Try widening your search terms or selecting another state or city."
+  },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
     "title": "Got a handwritten resume on paper? Just take a photo.",

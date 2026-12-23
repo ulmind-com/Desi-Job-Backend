@@ -1,7 +1,7 @@
 import hashlib
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, Request, Response
 from pydantic import BaseModel
@@ -52,16 +52,48 @@ async def list_jobs(
     salary_period: Optional[str] = None,
     min_salary: Optional[float] = None,
     experience_level: Optional[str] = None,
+    posted_within: Optional[str] = Query(None, description="Filter by recency: 24h | week | month"),
+    early_applicant: Optional[bool] = Query(None, description="Only jobs with under 10 applicants"),
     page: int = Query(1, ge=1),
     limit: int = Query(10, ge=1, le=50)
 ):
     resolved_state = resolve_us_state(state) if (state and state.lower() != "all") else None
     expanded_query = await expand_query(q) if (q and q.strip()) else None
+
+    cutoff_dt: Optional[datetime] = None
+    if posted_within and posted_within.lower() not in ("all", "any", ""):
+        now_utc = datetime.now(timezone.utc)
+        pw = posted_within.lower().strip()
+        if pw == "24h":
+            cutoff_dt = now_utc - timedelta(hours=24)
+        elif pw == "week":
+            cutoff_dt = now_utc - timedelta(days=7)
+        elif pw == "month":
+            cutoff_dt = now_utc - timedelta(days=30)
+
     scored_results = []
     for job in store.jobs.values():
         # Only show active and approved jobs to public
         if job.get("status") != "active" or job.get("moderation_status") != "approved":
             continue
+
+        if cutoff_dt is not None:
+            created_raw = job.get("created_at")
+            created_dt = None
+            if isinstance(created_raw, datetime):
+                created_dt = created_raw if created_raw.tzinfo else created_raw.replace(tzinfo=timezone.utc)
+            elif isinstance(created_raw, str) and created_raw:
+                try:
+                    parsed_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                    created_dt = parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=timezone.utc)
+                except ValueError:
+                    created_dt = None
+            if created_dt is None or created_dt < cutoff_dt:
+                continue
+
+        if early_applicant:
+            if int(job.get("applications_count") or 0) >= 10:
+                continue
 
         rel_score = 0.0
         if expanded_query is not None:
@@ -148,6 +180,47 @@ async def list_jobs(
         "limit": limit,
         "total_pages": total_pages,
         "semantic_terms": expanded_query["synonyms"] if expanded_query else [],
+    }
+
+
+@router.get("/filters")
+async def get_jobs_filter_options():
+    """Return live dynamic filter facets derived from active approved jobs in the store."""
+    work_modes: set[str] = set()
+    employment_types: set[str] = set()
+    experience_levels: set[str] = set()
+    salary_periods: set[str] = set()
+    categories: dict[str, int] = {}
+
+    for job in store.jobs.values():
+        if job.get("status") != "active" or job.get("moderation_status") != "approved":
+            continue
+        if job.get("work_mode"):
+            work_modes.add(str(job["work_mode"]))
+        if job.get("employment_type"):
+            employment_types.add(str(job["employment_type"]))
+        if job.get("experience_level"):
+            experience_levels.add(str(job["experience_level"]))
+        if job.get("salary_period"):
+            salary_periods.add(str(job["salary_period"]))
+        cat = str(job.get("category") or "").strip()
+        if cat:
+            categories[cat] = categories.get(cat, 0) + 1
+
+    return {
+        "work_modes": sorted(work_modes),
+        "employment_types": sorted(employment_types),
+        "experience_levels": sorted(experience_levels),
+        "salary_periods": sorted(salary_periods),
+        "categories": [
+            {"name": name, "count": count}
+            for name, count in sorted(categories.items(), key=lambda x: (-x[1], x[0]))
+        ],
+        "posted_within_options": [
+            {"label": "Past 24 hours", "value": "24h"},
+            {"label": "Past week", "value": "week"},
+            {"label": "Past month", "value": "month"},
+        ],
     }
 
 
