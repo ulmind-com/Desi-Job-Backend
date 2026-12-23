@@ -3,6 +3,58 @@
     "brand_top": "DESI",
     "brand_bottom": "JOBS",
     "post_task_label": "Post a Task",
+    "enable_auth_icon_nav": true,
+    "auth_search_placeholder": "Search jobs, titles, or US cities...",
+    "auth_icon_nav": [
+      {
+        "label": "Home",
+        "href": "/",
+        "icon": "home",
+        "action": "route",
+        "badge_source": "",
+        "roles": ["all"]
+      },
+      {
+        "label": "Candidates",
+        "href": "/dashboard?tab=candidates",
+        "icon": "users",
+        "action": "route",
+        "badge_source": "",
+        "roles": ["employer", "admin"]
+      },
+      {
+        "label": "My Jobs",
+        "href": "/dashboard?tab=applications",
+        "icon": "bookmark-check",
+        "action": "route",
+        "badge_source": "",
+        "roles": ["job_seeker"]
+      },
+      {
+        "label": "Jobs",
+        "href": "/jobs",
+        "icon": "briefcase",
+        "action": "route",
+        "badge_source": "",
+        "roles": ["all"]
+      },
+      {
+        "label": "Messaging",
+        "href": "#chat",
+        "icon": "message-square",
+        "action": "open_chat",
+        "badge_source": "chat_unread",
+        "roles": ["all"]
+      },
+      {
+        "label": "Notifications",
+        "href": "#notifications",
+        "icon": "bell",
+        "action": "open_notifications",
+        "badge_source": "notifications_unread",
+        "roles": ["all"]
+      }
+    ],
     "nav": [
       {
         "name": "Home",
