@@ -25,6 +25,7 @@ from app.core.validators import (
 from app.core.config import settings
 from app.services.seed_service import store
 from app.services.email_service import send_welcome_email
+from app.routers.locations import resolve_us_location_from_request
 from app.services.telemetry_service import (
     create_user_session,
     extract_client_ip,
@@ -224,10 +225,15 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                     if existing_name_ok
                     else normalize_full_name(req.name or (claims.get("name") if claims else ""))
                 )
+                suggested_location = normalize_location(req.location or user.get("location") or "")
+                if not is_valid_location(suggested_location):
+                    detected = await resolve_us_location_from_request(request)
+                    if detected.get("detected") and detected.get("formatted"):
+                        suggested_location = detected["formatted"]
                 return _profile_completion_payload(
                     email=email,
                     suggested_name=suggested_name,
-                    suggested_location=normalize_location(req.location or user.get("location") or ""),
+                    suggested_location=suggested_location,
                     suggested_preferred_location=normalize_location(req.preferred_location or user.get("preferred_location") or ""),
                     avatar_url=user.get("avatar_url") or fallback_avatar,
                     role=user.get("role", resolved_role),
@@ -259,6 +265,10 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
         if req.phone is None or req.location is None or needs_preferred:
             suggested_name = normalize_full_name(req.name or (claims.get("name") if claims else ""))
             suggested_location = normalize_location(req.location or "") if is_valid_location(req.location) else ""
+            if not suggested_location:
+                detected = await resolve_us_location_from_request(request)
+                if detected.get("detected") and detected.get("formatted"):
+                    suggested_location = detected["formatted"]
             suggested_pref = normalize_location(req.preferred_location or "") if is_valid_location(req.preferred_location) else ""
             return _profile_completion_payload(
                 email=email,
