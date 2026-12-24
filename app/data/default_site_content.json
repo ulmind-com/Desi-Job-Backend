@@ -1455,5 +1455,28 @@
         "count": 8
       }
     ]
+  },
+  "auth_signup": {
+    "role_prompt_label": "How will you use Desi Jobs?",
+    "role_required_error": "Please select whether you are looking for a job (Job Seeker) or hiring (Employer) before continuing.",
+    "require_explicit_role_selection": true,
+    "allow_job_seeker_post_job": false,
+    "post_job_requires_employer_title": "Employer / Hiring Account Required to Post Jobs",
+    "post_job_requires_employer_subtitle": "You are currently signed in as a Job Seeker (Looking for Work). Only Employer / Hiring accounts can publish job openings.",
+    "post_job_switch_cta": "Switch My Account to Employer / Hiring",
+    "roles": [
+      {
+        "value": "job_seeker",
+        "title": "I'm a Job Seeker",
+        "subtitle": "Looking for jobs & want to apply",
+        "badge": "Candidate"
+      },
+      {
+        "value": "employer",
+        "title": "I'm Hiring (Employer)",
+        "subtitle": "Want to post jobs & hire talent",
+        "badge": "Recruiter"
+      }
+    ]
   }
 }

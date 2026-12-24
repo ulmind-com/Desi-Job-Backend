@@ -11,7 +11,15 @@ class RegisterRequest(BaseModel):
     location: str = Field(..., min_length=2, max_length=120)
     preferred_location: Optional[str] = Field(default=None, max_length=120)
     password: str = Field(..., min_length=6)
-    role: str = "job_seeker"  # "job_seeker" or "employer"
+    role: str = ""  # Must be explicitly "job_seeker" or "employer"
+
+    @field_validator("role")
+    @classmethod
+    def check_role(cls, value: str) -> str:
+        clean = (value or "").strip()
+        if clean not in ("job_seeker", "employer"):
+            raise ValueError("Please select whether you are registering as a Job Seeker or Hiring Employer.")
+        return clean
 
     @model_validator(mode="after")
     def sync_names(self) -> "RegisterRequest":
@@ -55,8 +63,20 @@ class FirebaseVerifyRequest(BaseModel):
     phone: Optional[str] = None
     location: Optional[str] = None
     preferred_location: Optional[str] = None
-    role: Optional[str] = "job_seeker"
+    role: Optional[str] = None
     avatar_url: Optional[str] = None
+
+
+class SwitchRoleRequest(BaseModel):
+    role: str
+
+    @field_validator("role")
+    @classmethod
+    def check_switch_role(cls, value: str) -> str:
+        clean = (value or "").strip()
+        if clean not in ("job_seeker", "employer"):
+            raise ValueError("Role must be job_seeker or employer.")
+        return clean
 
 class TokenResponse(BaseModel):
     access_token: str

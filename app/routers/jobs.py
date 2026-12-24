@@ -36,7 +36,7 @@ class JobDuplicateCheckRequest(BaseModel):
 
 
 @router.post("/check-duplicate")
-async def check_duplicate_job(req: JobDuplicateCheckRequest):
+async def check_duplicate_job(req: JobDuplicateCheckRequest, user: dict = Depends(require_auth)):
     """AI-powered check to warn before a duplicate job is submitted."""
     return await analyze_duplicate_job(req.model_dump(), list(store.jobs.values()))
 
@@ -431,6 +431,24 @@ async def access_job_details(job_id: str, user: dict = Depends(require_auth)):
 
 @router.post("", response_model=JobOut)
 async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
+    user_id = user.get("sub")
+    user_data = store.users.get(user_id)
+    if not user_data:
+        raise HTTPException(
+            status_code=401,
+            detail="Please sign up and log in with a valid account to post a job.",
+        )
+
+    auth_cfg = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
+    allow_job_seeker = bool(auth_cfg.get("allow_job_seeker_post_job", False))
+    user_role = (user_data.get("role") or user.get("role") or "").strip()
+    if user_role not in ("employer", "admin", "super_admin") and not allow_job_seeker:
+        raise HTTPException(
+            status_code=403,
+            detail=auth_cfg.get("post_job_requires_employer_subtitle")
+            or "Only Employer / Hiring accounts can publish job openings. Please register or switch to an Employer account.",
+        )
+
     dup = await analyze_duplicate_job(req.model_dump(), list(store.jobs.values()))
     if dup.get("is_duplicate"):
         raise HTTPException(
@@ -442,9 +460,6 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
                 "matched_job": dup.get("matched_job"),
             },
         )
-
-    user_id = user.get("sub")
-    user_data = store.users.get(user_id, {})
     
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     now = datetime.now(timezone.utc)

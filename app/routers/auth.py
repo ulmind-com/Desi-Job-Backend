@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel
 from app.schemas.auth import (
-    RegisterRequest, LoginRequest, FirebaseVerifyRequest,
+    RegisterRequest, LoginRequest, FirebaseVerifyRequest, SwitchRoleRequest,
     TokenResponse, VerifyTokenResponse, AdminChangePasswordRequest, AdminLoginRequest
 )
 from app.core.security import (
@@ -172,6 +172,8 @@ def _profile_completion_payload(
     message: str,
 ) -> dict:
     missing_fields = []
+    if role not in ("job_seeker", "employer"):
+        missing_fields.append("role")
     if not is_valid_full_name(suggested_name):
         missing_fields.append("name")
     missing_fields.append("phone")
@@ -223,7 +225,9 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
         )
 
     now = datetime.now(timezone.utc)
-    resolved_role = req.role if req.role in ["job_seeker", "employer"] else "job_seeker"
+    auth_cfg = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
+    require_explicit_role = bool(auth_cfg.get("require_explicit_role_selection", True))
+    explicit_role = req.role if req.role in ["job_seeker", "employer"] else ""
     fallback_avatar = req.avatar_url or (claims.get("picture") if claims else None)
 
     if user:
@@ -247,7 +251,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                     suggested_location=suggested_location,
                     suggested_preferred_location=normalize_location(req.preferred_location or user.get("preferred_location") or ""),
                     avatar_url=user.get("avatar_url") or fallback_avatar,
-                    role=user.get("role", resolved_role),
+                    role=user.get("role") or explicit_role or "",
                     is_new_user=False,
                     message="Full Name and Phone Number are required to continue.",
                 )
@@ -272,8 +276,10 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             user["updated_at"] = now
             store.save_state()
     else:
-        needs_preferred = resolved_role == "job_seeker" and not is_valid_location(req.preferred_location)
-        if req.phone is None or req.location is None or needs_preferred:
+        missing_role = require_explicit_role and not explicit_role
+        preview_role = explicit_role or ("" if require_explicit_role else "job_seeker")
+        needs_preferred = preview_role == "job_seeker" and not is_valid_location(req.preferred_location)
+        if missing_role or req.phone is None or req.location is None or needs_preferred:
             suggested_name = normalize_full_name(req.name or (claims.get("name") if claims else ""))
             suggested_location = normalize_location(req.location or "") if is_valid_location(req.location) else ""
             if not suggested_location:
@@ -287,14 +293,15 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                 suggested_location=suggested_location,
                 suggested_preferred_location=suggested_pref,
                 avatar_url=fallback_avatar,
-                role=resolved_role,
+                role=preview_role,
                 is_new_user=True,
                 message=(
-                    "Full Name, Phone Number, Current Location, and Required Work Location are required to create your account."
-                    if resolved_role == "job_seeker"
-                    else "Full Name, Phone Number, and Current Location are required to create your account."
+                    auth_cfg.get("role_required_error")
+                    or "Please select whether you are a Job Seeker or Hiring Employer and complete your details."
                 ),
             )
+
+        resolved_role = explicit_role or "job_seeker"
 
         candidate_name = req.name if req.name is not None else (
             claims.get("name") if claims else ""
@@ -357,6 +364,51 @@ async def get_current_user_profile(payload: dict = Depends(get_current_user_payl
     safe_user = user.copy()
     safe_user.pop("hashed_password", None)
     return safe_user
+
+
+@router.post("/switch-role", response_model=TokenResponse)
+async def switch_account_role(
+    req: SwitchRoleRequest,
+    request: Request,
+    payload: dict = Depends(get_current_user_payload),
+):
+    """Allow an authenticated non-admin user to explicitly switch between job_seeker and employer."""
+    user_id = payload.get("sub")
+    user = store.users.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User account not found")
+    if user.get("role") in ("admin", "super_admin"):
+        raise HTTPException(status_code=403, detail="Admin role cannot be switched via this endpoint")
+
+    old_role = user.get("role") or "job_seeker"
+    user["role"] = req.role
+    if not (user.get("headline") or "").strip() or user.get("headline") in ("Job Seeker", "Hiring Manager"):
+        user["headline"] = "Hiring Manager" if req.role == "employer" else "Job Seeker"
+    user["updated_at"] = datetime.now(timezone.utc)
+    if old_role != req.role:
+        store.audit_logs.append({
+            "id": f"role_{uuid.uuid4().hex[:8]}",
+            "admin_email": user.get("email"),
+            "action": "USER_ROLE_SWITCHED",
+            "resource_type": "USER",
+            "resource_id": user_id,
+            "details": f"User switched account role from {old_role} to {req.role}",
+            "timestamp": user["updated_at"],
+        })
+    store.save_state(immediate=True, scope="core")
+    sid = payload.get("sid") or create_user_session(user, request=request)
+    token = create_access_token({
+        "sub": user["id"],
+        "email": user["email"],
+        "role": user["role"],
+        "name": user["name"],
+        "sid": sid,
+    })
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": _user_auth_payload(user),
+    }
 
 @router.post("/admin/login", response_model=TokenResponse)
 async def admin_login(req: AdminLoginRequest, request: Request):
