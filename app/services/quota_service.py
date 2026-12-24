@@ -16,9 +16,10 @@ def get_monetization_config() -> Dict[str, Any]:
         "job_free_limit": max(1, int(merged.get("job_free_limit") or base["job_free_limit"])),
         "job_unlock_price_usd": max(0.5, float(merged.get("job_unlock_price_usd") or base["job_unlock_price_usd"])),
         "job_cooldown_hours": max(1, int(merged.get("job_cooldown_hours") or base["job_cooldown_hours"])),
-        "candidate_contact_free_visible": bool(merged.get("candidate_contact_free_visible", True)),
+        "candidate_contact_free_visible": bool(merged.get("candidate_contact_free_visible", False)),
         "candidate_free_contact_limit": max(1, int(merged.get("candidate_free_contact_limit") or base["candidate_free_contact_limit"])),
         "candidate_unlock_price_usd": max(0.5, float(merged.get("candidate_unlock_price_usd") or base["candidate_unlock_price_usd"])),
+        "candidate_cooldown_hours": max(0, int(merged.get("candidate_cooldown_hours") if merged.get("candidate_cooldown_hours") is not None else base.get("candidate_cooldown_hours", 0))),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -36,6 +37,7 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "candidate_contact_free_visible",
         "candidate_free_contact_limit",
         "candidate_unlock_price_usd",
+        "candidate_cooldown_hours",
     ):
         if k in updates and updates[k] is not None:
             cur[k] = updates[k]
@@ -125,6 +127,7 @@ def ensure_candidate_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
         cq = {
             "unlocked_candidate_ids": [],
             "credits_remaining": cfg["candidate_free_contact_limit"],
+            "cooldown_until": None,
             "total_paid_unlocks": 0,
             "stripe_sessions": {},
         }
@@ -133,23 +136,51 @@ def ensure_candidate_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
         cq.setdefault("unlocked_candidate_ids", [])
         if cq.get("credits_remaining") is None:
             cq["credits_remaining"] = cfg["candidate_free_contact_limit"]
+        cq.setdefault("cooldown_until", None)
         cq.setdefault("total_paid_unlocks", 0)
         if not isinstance(cq.get("stripe_sessions"), dict):
             cq["stripe_sessions"] = {}
     return cq
 
 
+def _refresh_candidate_cooldown_if_expired(cq: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """Optionally refill candidate contact credits only if Admin sets candidate_cooldown_hours > 0."""
+    cfg = get_monetization_config()
+    if cfg["candidate_cooldown_hours"] <= 0:
+        return False
+    now = now or datetime.now(timezone.utc)
+    cooldown_dt = _parse_iso(cq.get("cooldown_until"))
+    if cooldown_dt is not None and now >= cooldown_dt:
+        if int(cq.get("credits_remaining", 0)) <= 0:
+            cq["credits_remaining"] = cfg["candidate_free_contact_limit"]
+        cq["cooldown_until"] = None
+        return True
+    return False
+
+
 def get_candidate_quota_status(user_id: str) -> Dict[str, Any]:
     cfg = get_monetization_config()
+    now = datetime.now(timezone.utc)
     user = store.users.get(user_id)
-    cq = ensure_candidate_quota_record(user) if user else {"unlocked_candidate_ids": [], "credits_remaining": cfg["candidate_free_contact_limit"], "total_paid_unlocks": 0}
+    cq = ensure_candidate_quota_record(user) if user else {"unlocked_candidate_ids": [], "credits_remaining": cfg["candidate_free_contact_limit"], "cooldown_until": None, "total_paid_unlocks": 0}
+    if user and _refresh_candidate_cooldown_if_expired(cq, now):
+        store.save_state(immediate=False, scope="core")
+    cooldown_dt = _parse_iso(cq.get("cooldown_until"))
+    seconds_remaining = max(0, int((cooldown_dt - now).total_seconds())) if cooldown_dt and cooldown_dt > now else 0
+    credits_remaining = max(0, int(cq.get("credits_remaining", 0)))
+    batch_size = cfg["candidate_free_contact_limit"]
     return {
         "free_visible": cfg["candidate_contact_free_visible"],
-        "credits_remaining": max(0, int(cq.get("credits_remaining", 0))),
-        "batch_size": cfg["candidate_free_contact_limit"],
+        "credits_remaining": credits_remaining,
+        "credits_used": max(0, batch_size - credits_remaining),
+        "batch_size": batch_size,
         "unlocked_count": len(cq.get("unlocked_candidate_ids") or []),
         "unlocked_candidate_ids": list(cq.get("unlocked_candidate_ids") or []),
         "unlock_price_usd": cfg["candidate_unlock_price_usd"],
+        "cooldown_hours": cfg["candidate_cooldown_hours"],
+        "cooldown_until": cq.get("cooldown_until"),
+        "seconds_remaining": seconds_remaining,
+        "is_locked": (not cfg["candidate_contact_free_visible"]) and credits_remaining <= 0,
         "total_paid_unlocks": int(cq.get("total_paid_unlocks", 0)),
         "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
     }
@@ -157,6 +188,7 @@ def get_candidate_quota_status(user_id: str) -> Dict[str, Any]:
 
 def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
     cfg = get_monetization_config()
+    now = datetime.now(timezone.utc)
     user = store.users.get(employer_id)
     if not user:
         return False, False, get_candidate_quota_status(employer_id)
@@ -165,12 +197,18 @@ def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_
     cq = ensure_candidate_quota_record(user)
     if candidate_id in cq["unlocked_candidate_ids"]:
         return True, True, get_candidate_quota_status(employer_id)
+    changed = _refresh_candidate_cooldown_if_expired(cq, now)
     credits = max(0, int(cq.get("credits_remaining", 0)))
     if credits > 0:
         cq["unlocked_candidate_ids"].append(candidate_id)
-        cq["credits_remaining"] = credits - 1
+        credits -= 1
+        cq["credits_remaining"] = credits
+        if credits == 0 and cfg["candidate_cooldown_hours"] > 0 and not cq.get("cooldown_until"):
+            cq["cooldown_until"] = (now + timedelta(hours=cfg["candidate_cooldown_hours"])).isoformat()
         store.save_state(immediate=False, scope="core")
         return True, False, get_candidate_quota_status(employer_id)
+    if changed:
+        store.save_state(immediate=False, scope="core")
     return False, False, get_candidate_quota_status(employer_id)
 
 
@@ -357,6 +395,7 @@ def grant_paid_batch(
         if isinstance(existing, dict) and existing.get("status") == "credited":
             return False, get_candidate_quota_status(user_id)
         cq["credits_remaining"] = max(0, int(cq.get("credits_remaining", 0))) + cfg["candidate_free_contact_limit"]
+        cq["cooldown_until"] = None
         cq["total_paid_unlocks"] = int(cq.get("total_paid_unlocks", 0)) + 1
         cq["stripe_sessions"][session_id] = {
             "status": "credited",

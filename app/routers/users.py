@@ -14,8 +14,6 @@ from app.routers.locations import resolve_us_state
 from app.services.quota_service import (
     get_candidate_quota_status,
     get_monetization_config,
-    mask_email,
-    mask_phone,
     unlock_candidate_for_employer,
 )
 from app.services.seed_service import store
@@ -154,7 +152,7 @@ async def search_candidates_for_employer(
     mon_cfg = get_monetization_config()
     cand_quota = get_candidate_quota_status(caller_id)
     unlocked_set = set(cand_quota.get("unlocked_candidate_ids") or [])
-    free_visible = bool(mon_cfg.get("candidate_contact_free_visible", True)) or caller_role in ("admin", "super_admin")
+    free_visible = bool(mon_cfg.get("candidate_contact_free_visible", False)) or caller_role in ("admin", "super_admin")
 
     matched_items = []
     for u in store.users.values():
@@ -206,8 +204,10 @@ async def search_candidates_for_employer(
             "name": full_name,
             "first_name": fn,
             "last_name": ln,
-            "email": (u.get("email") or "") if is_unlocked else mask_email(u.get("email")),
-            "phone": (u.get("phone") or "") if is_unlocked else mask_phone(u.get("phone")),
+            "email": (u.get("email") or "") if is_unlocked else "",
+            "phone": (u.get("phone") or "") if is_unlocked else "",
+            "has_email": bool((u.get("email") or "").strip()),
+            "has_phone": bool((u.get("phone") or "").strip()),
             "contact_unlocked": is_unlocked,
             "avatar_url": u.get("avatar_url"),
             "headline": u.get("headline") or "Job Seeker",

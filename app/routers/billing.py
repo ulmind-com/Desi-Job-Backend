@@ -63,9 +63,19 @@ def _sanitize_return_path(path: str) -> str:
     clean = (path or "/jobs").strip()
     if not clean.startswith("/") or clean.startswith("//"):
         return "/jobs"
-    # Strip any prior checkout query parameters cleanly
-    clean = clean.split("?")[0]
-    return clean or "/jobs"
+    path_part, _, query_part = clean.partition("?")
+    safe_path = path_part or "/jobs"
+    if not query_part:
+        return safe_path
+    kept_pairs = []
+    for pair in query_part.split("&"):
+        if not pair:
+            continue
+        key = pair.split("=", 1)[0]
+        if key in ("stripe_checkout", "session_id"):
+            continue
+        kept_pairs.append(pair)
+    return f"{safe_path}?{'&'.join(kept_pairs)}" if kept_pairs else safe_path
 
 
 def _require_stripe_secret() -> str:
@@ -120,8 +130,9 @@ async def create_checkout_session(
 
     base_url = _safe_frontend_origin(request)
     safe_path = _sanitize_return_path(req.return_path)
-    success_url = f"{base_url}{safe_path}?stripe_checkout=success&session_id={{CHECKOUT_SESSION_ID}}"
-    cancel_url = f"{base_url}{safe_path}?stripe_checkout=cancelled"
+    sep = "&" if "?" in safe_path else "?"
+    success_url = f"{base_url}{safe_path}{sep}stripe_checkout=success&session_id={{CHECKOUT_SESSION_ID}}"
+    cancel_url = f"{base_url}{safe_path}{sep}stripe_checkout=cancelled"
 
     mon_cfg = get_monetization_config()
     u_type = "candidate" if req.unlock_type == "candidate" else "job"
@@ -233,6 +244,7 @@ async def verify_checkout_session(
     return {
         "credited": True,
         "newly_credited": newly_credited,
+        "unlock_type": u_type,
         "quota": quota,
     }
 

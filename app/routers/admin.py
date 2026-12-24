@@ -1489,6 +1489,7 @@ class MonetizationConfigUpdateRequest(BaseModel):
     candidate_contact_free_visible: Optional[bool] = None
     candidate_free_contact_limit: Optional[int] = None
     candidate_unlock_price_usd: Optional[float] = None
+    candidate_cooldown_hours: Optional[int] = None
 
 
 @router.get("/monetization-config")

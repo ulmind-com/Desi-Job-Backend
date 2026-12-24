@@ -446,7 +446,13 @@
     "hide_duplicate_search_on_auth_desktop": true,
     "job_contact_orange_note_enabled": true,
     "job_contact_orange_note_title": "Direct Owner Contact:",
-    "job_contact_orange_note_text": "Note: Check the job description below for the employer's phone number — Call, SMS, or WhatsApp directly to get in touch with the job owner."
+    "job_contact_orange_note_text": "Note: Check the job description below for the employer's phone number — Call, SMS, or WhatsApp directly to get in touch with the job owner.",
+    "candidate_quota_banner_title": "Free Candidate Contacts: {remaining} of {total} Remaining",
+    "candidate_quota_banner_locked_title": "All {total} Free Candidate Contacts Used",
+    "candidate_quota_banner_subtitle": "Phone numbers and emails stay hidden until unlocked. Unlock up to {total} candidates free ({unlocked} unlocked remain visible anytime), or unlock {total} more for ${price}.",
+    "candidate_unlock_cta": "Unlock Next {total} Contacts (${price})",
+    "candidate_locked_contact_badge": "Phone & email hidden — unlock to view",
+    "candidate_unlock_button_label": "Unlock Contact"
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",

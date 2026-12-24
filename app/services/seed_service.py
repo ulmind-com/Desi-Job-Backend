@@ -210,9 +210,10 @@ def _default_monetization_config() -> Dict[str, Any]:
         "job_free_limit": settings.JOB_VIEW_BATCH_LIMIT,
         "job_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "job_cooldown_hours": settings.JOB_VIEW_COOLDOWN_HOURS,
-        "candidate_contact_free_visible": True,
+        "candidate_contact_free_visible": False,
         "candidate_free_contact_limit": 10,
         "candidate_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
+        "candidate_cooldown_hours": 0,
         "updated_at": None,
         "updated_by": None,
     }
@@ -418,6 +419,8 @@ class InMemoryStore:
         ]
         self.security_policy = merged_sec
         raw_mon = raw.get("monetization_config") or {}
+        if raw_mon.get("updated_at") is None and raw_mon.get("candidate_contact_free_visible") is True:
+            raw_mon = {**raw_mon, "candidate_contact_free_visible": False}
         self.monetization_config = {
             **_default_monetization_config(),
             **raw_mon,
