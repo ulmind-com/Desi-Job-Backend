@@ -447,6 +447,8 @@
     "side_gutter_px": 4,
     "max_container_px": 0,
     "split_card_radius_px": 8,
+    "left_pane_width_pct": 32,
+    "show_list_thumbnails": false,
     "desktop_viewport_split": true,
     "card_dismiss_enabled": true,
     "meta_show_location_picker": true,
