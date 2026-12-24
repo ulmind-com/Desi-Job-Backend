@@ -1,5 +1,5 @@
 import re
-from typing import Optional
+from typing import Any, Dict, Optional, Set, Tuple
 
 _PHONE_ALLOWED_RE = re.compile(r"^[+\d\s().-]+$")
 
@@ -59,4 +59,113 @@ def validate_location(value: Optional[str]) -> str:
     if not is_valid_location(clean):
         raise ValueError("Current Location (City & State) is required.")
     return clean
+
+
+def _is_placeholder_or_gibberish(
+    value: str,
+    blocked_words: Set[str],
+    reject_placeholder: bool = True,
+    require_letters: bool = True,
+) -> bool:
+    clean = " ".join((value or "").split()).strip()
+    if not clean:
+        return True
+    if require_letters and not any(ch.isalpha() for ch in clean):
+        return True
+    alnum = "".join(ch.lower() for ch in clean if ch.isalnum())
+    if len(set(alnum)) <= 1:
+        return True
+    if reject_placeholder:
+        lower = clean.lower()
+        if lower in blocked_words:
+            return True
+        tokens = [re.sub(r"[^a-z0-9/]", "", t.lower()) for t in clean.split() if t.strip()]
+        if tokens and all((t in blocked_words or len(set(t)) <= 1) for t in tokens):
+            return True
+    return False
+
+
+def validate_job_submission(
+    title: str,
+    company: str,
+    description: str,
+    min_salary: float,
+    max_salary: float,
+    policy: Optional[Dict[str, Any]] = None,
+    contact_phone: Optional[str] = None,
+    hiring_manager_phone: Optional[str] = None,
+    contact_email: Optional[str] = None,
+    hiring_manager_email: Optional[str] = None,
+    external_apply_url: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    """Validate job posting quality against Backend CMS policy so placeholder strings like 'aa' cannot be published."""
+    cfg = policy or {}
+    min_title_len = max(3, int(cfg.get("min_title_length", 5)))
+    min_company_len = max(2, int(cfg.get("min_company_length", 2)))
+    min_desc_len = max(15, int(cfg.get("min_description_length", 40)))
+    min_desc_words = max(3, int(cfg.get("min_description_words", 6)))
+    reject_placeholder = bool(cfg.get("reject_placeholder_text", True))
+    require_letters = bool(cfg.get("require_meaningful_letters", True))
+    blocked_words: Set[str] = {
+        str(w).strip().lower()
+        for w in (
+            cfg.get("blocked_placeholder_words")
+            or ["aa", "aaa", "aaaa", "abc", "abcd", "asdf", "qwerty", "test", "testing", "dummy", "sample", "none", "na", "n/a", "xxx", "zzz", "job", "work"]
+        )
+        if str(w).strip()
+    }
+
+    clean_title = " ".join((title or "").split())
+    clean_company = " ".join((company or "").split())
+    clean_desc = "\n".join(line.strip() for line in (description or "").strip().splitlines() if line.strip())
+
+    if len(clean_title) < min_title_len or _is_placeholder_or_gibberish(
+        clean_title, blocked_words, reject_placeholder, require_letters
+    ):
+        raise ValueError(
+            f"Please enter a clear, real Job Title (at least {min_title_len} characters, e.g. 'Store Cashier' or 'Front Desk Clerk')."
+        )
+
+    if len(clean_company) < min_company_len or _is_placeholder_or_gibberish(
+        clean_company, blocked_words, reject_placeholder, require_letters
+    ):
+        raise ValueError(
+            f"Please enter a real Company or Business Name (at least {min_company_len} characters)."
+        )
+
+    desc_words = [
+        re.sub(r"[^a-zA-Z0-9]", "", w.lower())
+        for w in clean_desc.split()
+        if w.strip()
+    ]
+    meaningful_words = [
+        w for w in desc_words if len(w) >= 2 and len(set(w)) > 1 and w not in blocked_words
+    ]
+    if (
+        len(clean_desc) < min_desc_len
+        or len(meaningful_words) < min_desc_words
+        or clean_desc.lower() == clean_title.lower()
+        or _is_placeholder_or_gibberish(clean_desc, blocked_words, reject_placeholder, require_letters)
+    ):
+        raise ValueError(
+            f"Please provide a detailed Job Description (at least {min_desc_len} characters and {min_desc_words} real words describing duties, shift, or contact details)."
+        )
+
+    if float(min_salary or 0) <= 0 or float(max_salary or 0) < float(min_salary or 0):
+        raise ValueError("Please enter valid compensation rates (Max Salary must be greater than or equal to Min Salary).")
+
+    for ph in (hiring_manager_phone, contact_phone):
+        if ph and ph.strip() and not is_valid_phone(ph):
+            raise ValueError("Contact / Hiring Manager Phone Number must be a valid 10–15 digit phone number.")
+
+    for em in (hiring_manager_email, contact_email):
+        if em and em.strip() and "@" not in em.strip():
+            raise ValueError("Please enter a valid Contact / Hiring Manager Email address.")
+
+    if external_apply_url and external_apply_url.strip():
+        ext = external_apply_url.strip().lower()
+        if not (ext.startswith("http://") or ext.startswith("https://")):
+            raise ValueError("External Apply URL must start with https:// or http://.")
+
+    return clean_title, clean_company, clean_desc
 

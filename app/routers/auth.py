@@ -26,6 +26,7 @@ from app.core.config import settings
 from app.services.seed_service import store
 from app.services.email_service import send_welcome_email
 from app.routers.locations import resolve_us_location_from_request
+from app.routers.content import get_cms_section
 from app.services.telemetry_service import (
     create_user_session,
     extract_client_ip,
@@ -225,7 +226,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
         )
 
     now = datetime.now(timezone.utc)
-    auth_cfg = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
+    auth_cfg = await get_cms_section("auth_signup")
     require_explicit_role = bool(auth_cfg.get("require_explicit_role_selection", True))
     explicit_role = req.role if req.role in ["job_seeker", "employer"] else ""
     fallback_avatar = req.avatar_url or (claims.get("picture") if claims else None)

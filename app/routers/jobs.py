@@ -15,12 +15,14 @@ from app.schemas.job import (
     JobUpdateRequestPayload,
 )
 from app.core.security import get_current_user_payload, require_auth
+from app.core.validators import validate_job_submission
 from app.services.seed_service import store
 from app.services.grok_service import analyze_duplicate_job
 from app.services.semantic_search import expand_query, score_job_semantic
 from app.services.quota_service import access_job_for_user, get_monetization_config, mask_email, mask_phone
 from app.services.email_service import trigger_email_background, _simple_html
 from app.routers.locations import resolve_us_state
+from app.routers.content import get_cms_section
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
@@ -439,7 +441,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
             detail="Please sign up and log in with a valid account to post a job.",
         )
 
-    auth_cfg = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
+    auth_cfg = await get_cms_section("auth_signup")
     allow_job_seeker = bool(auth_cfg.get("allow_job_seeker_post_job", False))
     user_role = (user_data.get("role") or user.get("role") or "").strip()
     if user_role not in ("employer", "admin", "super_admin") and not allow_job_seeker:
@@ -448,6 +450,24 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
             detail=auth_cfg.get("post_job_requires_employer_subtitle")
             or "Only Employer / Hiring accounts can publish job openings. Please register or switch to an Employer account.",
         )
+
+    post_job_policy = await get_cms_section("post_job")
+    try:
+        clean_title, clean_company, clean_description = validate_job_submission(
+            title=req.title,
+            company=req.company,
+            description=req.description,
+            min_salary=req.min_salary,
+            max_salary=req.max_salary,
+            policy=post_job_policy,
+            contact_phone=req.contact_phone,
+            hiring_manager_phone=req.hiring_manager_phone,
+            contact_email=req.contact_email,
+            hiring_manager_email=req.hiring_manager_email,
+            external_apply_url=req.external_apply_url,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
 
     dup = await analyze_duplicate_job(req.model_dump(), list(store.jobs.values()))
     if dup.get("is_duplicate"):
@@ -466,6 +486,9 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     
     new_job = req.model_dump()
     new_job.update({
+        "title": clean_title,
+        "company": clean_company,
+        "description": clean_description,
         "id": job_id,
         "employer_id": user_id,
         "employer_name": user_data.get("name", user.get("name", "Employer")),

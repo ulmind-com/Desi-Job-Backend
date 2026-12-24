@@ -88,6 +88,16 @@ async def _ensure_loaded() -> None:
             logger.warning(f"Could not read site_content from MongoDB: {e}")
 
 
+async def get_cms_section(section: str) -> Dict[str, Any]:
+    """Load merged CMS section (MongoDB overrides on top of default_site_content.json)."""
+    await _ensure_loaded()
+    if section not in DEFAULTS:
+        val = cache.sections.get(section)
+        return val if isinstance(val, dict) else {}
+    val = _merged(section)
+    return val if isinstance(val, dict) else {}
+
+
 async def _persist(section: str) -> None:
     cache.updated_at = datetime.now(timezone.utc).isoformat()
     cache.write_file()
