@@ -355,6 +355,76 @@ async def get_my_job_update_requests(
     return {"requests": paged, **meta}
 
 
+def _compute_post_cooldown_status(
+    user_id: str,
+    user_role: str,
+    policy: dict,
+    now: Optional[datetime] = None,
+) -> dict:
+    """Calculate remaining anti-spam cooldown seconds before a user can publish their next job."""
+    now = now or datetime.now(timezone.utc)
+    cooldown_sec = max(0, int(policy.get("post_cooldown_seconds", 180) or 0))
+    exempt_admins = bool(policy.get("exempt_admins_from_cooldown", True))
+    if cooldown_sec <= 0 or (exempt_admins and user_role in ("admin", "super_admin")):
+        return {"blocked": False, "retry_after_seconds": 0, "cooldown_seconds": cooldown_sec, "last_posted_at": None}
+
+    latest_dt: Optional[datetime] = None
+    for j in store.jobs.values():
+        if j.get("employer_id") != user_id:
+            continue
+        raw_dt = j.get("created_at")
+        parsed_dt: Optional[datetime] = None
+        if isinstance(raw_dt, datetime):
+            parsed_dt = raw_dt if raw_dt.tzinfo else raw_dt.replace(tzinfo=timezone.utc)
+        elif isinstance(raw_dt, str) and raw_dt.strip():
+            try:
+                tmp = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+                parsed_dt = tmp if tmp.tzinfo else tmp.replace(tzinfo=timezone.utc)
+            except ValueError:
+                parsed_dt = None
+        if parsed_dt is not None and (latest_dt is None or parsed_dt > latest_dt):
+            latest_dt = parsed_dt
+
+    if latest_dt is None:
+        return {"blocked": False, "retry_after_seconds": 0, "cooldown_seconds": cooldown_sec, "last_posted_at": None}
+
+    elapsed = (now - latest_dt).total_seconds()
+    remaining = int(max(0, round(cooldown_sec - elapsed)))
+    if elapsed >= cooldown_sec or remaining <= 0:
+        return {
+            "blocked": False,
+            "retry_after_seconds": 0,
+            "cooldown_seconds": cooldown_sec,
+            "last_posted_at": latest_dt.isoformat(),
+        }
+    return {
+        "blocked": True,
+        "retry_after_seconds": remaining,
+        "cooldown_seconds": cooldown_sec,
+        "last_posted_at": latest_dt.isoformat(),
+    }
+
+
+def _format_cooldown_wait(seconds: int) -> str:
+    mins, secs = divmod(max(0, int(seconds)), 60)
+    if mins > 0 and secs > 0:
+        return f"{mins}m {secs}s"
+    if mins > 0:
+        return f"{mins} min"
+    return f"{secs}s"
+
+
+@router.get("/post-status")
+async def get_post_job_status(user: dict = Depends(require_auth)):
+    """Return CMS job posting rules and active anti-spam cooldown timer for the current user."""
+    user_id = user.get("sub") or ""
+    user_data = store.users.get(user_id) or {}
+    user_role = (user_data.get("role") or user.get("role") or "").strip()
+    policy = await get_cms_section("post_job")
+    cd = _compute_post_cooldown_status(user_id, user_role, policy)
+    return {**cd, "policy": policy}
+
+
 @router.get("/{job_id}", response_model=JobOut)
 async def get_job_details(job_id: str):
     job = store.jobs.get(job_id)
@@ -452,6 +522,26 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
         )
 
     post_job_policy = await get_cms_section("post_job")
+    cooldown = _compute_post_cooldown_status(user_id, user_role, post_job_policy)
+    if cooldown["blocked"]:
+        rem = cooldown["retry_after_seconds"]
+        mins_cfg = max(1, round(cooldown["cooldown_seconds"] / 60))
+        tpl = str(
+            post_job_policy.get("cooldown_error_template")
+            or "Anti-spam cooldown: Please wait {wait} before posting another job opening (1 post per {minutes} minutes)."
+        )
+        msg = tpl.replace("{wait}", _format_cooldown_wait(rem)).replace("{minutes}", str(mins_cfg))
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "POST_COOLDOWN",
+                "message": msg,
+                "retry_after_seconds": rem,
+                "cooldown_seconds": cooldown["cooldown_seconds"],
+            },
+            headers={"Retry-After": str(rem)},
+        )
+
     try:
         clean_title, clean_company, clean_description = validate_job_submission(
             title=req.title,

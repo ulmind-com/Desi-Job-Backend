@@ -1482,9 +1482,13 @@
   "post_job": {
     "min_title_length": 4,
     "min_company_length": 2,
-    "min_description_length": 20,
-    "min_description_words": 5,
+    "min_description_length": 50,
+    "min_description_words": 7,
     "min_unique_description_words": 4,
+    "description_rule_mode": "either",
+    "post_cooldown_seconds": 180,
+    "exempt_admins_from_cooldown": true,
+    "cooldown_error_template": "Anti-spam cooldown: Please wait {wait} before posting another job opening (1 post per {minutes} minutes).",
     "reject_placeholder_text": true,
     "require_meaningful_letters": true,
     "blocked_placeholder_words": [

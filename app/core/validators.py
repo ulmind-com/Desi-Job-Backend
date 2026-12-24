@@ -102,9 +102,10 @@ def validate_job_submission(
     cfg = policy or {}
     min_title_len = max(3, int(cfg.get("min_title_length", 4)))
     min_company_len = max(2, int(cfg.get("min_company_length", 2)))
-    min_desc_len = max(12, int(cfg.get("min_description_length", 20)))
-    min_desc_words = max(3, int(cfg.get("min_description_words", 5)))
+    min_desc_len = max(15, int(cfg.get("min_description_length", 50)))
+    min_desc_words = max(3, int(cfg.get("min_description_words", 7)))
     min_unique_words = max(2, int(cfg.get("min_unique_description_words", 4)))
+    desc_rule_mode = str(cfg.get("description_rule_mode", "either")).strip().lower()
     reject_placeholder = bool(cfg.get("reject_placeholder_text", True))
     require_letters = bool(cfg.get("require_meaningful_letters", True))
     blocked_words: Set[str] = {
@@ -148,15 +149,18 @@ def validate_job_submission(
         and not (len(w) >= 2 and len(set(w)) == 1)
         and w not in blocked_words
     ]
+    chars_ok = len(clean_desc) >= min_desc_len
+    words_ok = len(meaningful_words) >= min_desc_words
+    criteria_met = (chars_ok and words_ok) if desc_rule_mode == "both" else (chars_ok or words_ok)
     if (
-        len(clean_desc) < min_desc_len
-        or len(meaningful_words) < min_desc_words
+        not criteria_met
         or len(set(meaningful_words)) < min_unique_words
         or clean_desc.lower() == clean_title.lower()
         or _is_placeholder_or_gibberish(clean_desc, blocked_words, reject_placeholder, require_letters)
     ):
+        connector = "and" if desc_rule_mode == "both" else "or"
         raise ValueError(
-            f"Please write a clear Job Description with at least {min_desc_words} real words (e.g. 'We have a job opening in our gas station for cashier')."
+            f"Please write a clear Job Description with at least {min_desc_words} real words {connector} {min_desc_len} characters (e.g. 'We have job opening in gas station for cashier')."
         )
 
     if float(min_salary or 0) <= 0 or float(max_salary or 0) < float(min_salary or 0):
