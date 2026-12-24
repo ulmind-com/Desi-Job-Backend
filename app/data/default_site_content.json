@@ -417,6 +417,8 @@
     "subtitle": "Start applying or hiring across the USA in three simple steps",
     "show_watermark": true,
     "watermark_opacity": 0.48,
+    "watermark_height_px": 260,
+    "compact_layout": true,
     "items": [
       {
         "title": "Search Jobs or Build Resume",
