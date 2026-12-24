@@ -100,8 +100,17 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
         else:
             update_data["preferred_location"] = None
 
+    for list_field in ("skills", "work_preferences", "languages"):
+        if list_field in update_data and isinstance(update_data[list_field], list):
+            cleaned = []
+            for item in update_data[list_field]:
+                val = str(item).strip()
+                if val and val not in cleaned:
+                    cleaned.append(val)
+            update_data[list_field] = cleaned[:25]
+
     for k, v in update_data.items():
-        if v is not None or k == "preferred_location":
+        if v is not None or k in ("preferred_location", "banner_url", "avatar_url", "pronouns", "current_company", "education_label"):
             user[k] = v
     user["updated_at"] = datetime.now(timezone.utc)
     store.save_state()
@@ -295,19 +304,118 @@ async def get_user_dashboard(payload: dict = Depends(get_current_user_payload)):
     }
 
 
+@router.get("/me/profile-insights")
+async def get_my_profile_insights(payload: dict = Depends(get_current_user_payload)):
+    """Dynamic backend profile completion suggestions & similar public network profiles (zero PII)."""
+    user_id = str(payload.get("sub") or "")
+    me = store.users.get(user_id)
+    if not me:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    role = str(me.get("role") or "job_seeker")
+    res_count = sum(1 for r in store.resumes.values() if r.get("user_id") == user_id)
+    posted_count = sum(1 for j in store.jobs.values() if j.get("employer_id") == user_id)
+
+    suggestions = []
+    if not (me.get("about") or "").strip():
+        suggestions.append({
+            "key": "about",
+            "title": "Add a summary about your work experience",
+            "description": "Stand out to hiring managers by highlighting shifts, stores, or skills.",
+            "cta": "Add summary",
+            "action": "edit_about",
+        })
+    if len(me.get("skills") or []) < 3:
+        suggestions.append({
+            "key": "skills",
+            "title": "Highlight top skills on your profile",
+            "description": "Members with 3+ skills appear higher in employer searches.",
+            "cta": "Add skills",
+            "action": "edit_skills",
+        })
+    if role != "employer" and res_count == 0:
+        suggestions.append({
+            "key": "resume",
+            "title": "Create an ATS resume with AI Photo OCR",
+            "description": "Snap a photo of your existing resume to unlock 1-click applications.",
+            "cta": "Build Resume",
+            "action": "route:/resume-builder",
+        })
+    if not (me.get("banner_url") or "").strip():
+        suggestions.append({
+            "key": "banner",
+            "title": "Personalize your profile cover banner",
+            "description": "Add a clean cover photo so your profile feels polished and trustworthy.",
+            "cta": "Add banner",
+            "action": "edit_banner",
+        })
+    if role == "employer" and posted_count == 0:
+        suggestions.append({
+            "key": "post_job",
+            "title": "Publish your first verified US job opening",
+            "description": "Reach active local candidates searching in your state and city.",
+            "cta": "Post a Job",
+            "action": "route:/post-job",
+        })
+
+    my_loc = str(me.get("location") or "").lower()
+    my_state = my_loc.split(",")[-1].strip() if "," in my_loc else ""
+    candidates = []
+    for u in store.users.values():
+        uid = u.get("id")
+        if not uid or uid == user_id or not u.get("is_active", True):
+            continue
+        u_loc = str(u.get("location") or "")
+        score = 0
+        if my_state and my_state in u_loc.lower():
+            score += 2
+        if u.get("role") == role:
+            score += 1
+        if u.get("avatar_url"):
+            score += 1
+        candidates.append((score, str(u.get("created_at") or ""), {
+            "id": uid,
+            "name": u.get("name") or "Member",
+            "headline": u.get("headline") or ("Hiring Manager" if u.get("role") == "employer" else "Job Seeker"),
+            "location": u_loc if is_valid_location(u_loc) else "",
+            "avatar_url": u.get("avatar_url"),
+            "role": u.get("role") or "job_seeker",
+            "is_verified": bool(u.get("is_verified", False)),
+        }))
+
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return {
+        "suggestions": suggestions[:4],
+        "similar_profiles": [item[2] for item in candidates[:5]],
+    }
+
+
 @router.get("/{user_id}")
 async def get_user_public_profile(user_id: str):
     user = store.users.get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    posted_count = sum(1 for j in store.jobs.values() if j.get("employer_id") == user_id)
+    res_count = sum(1 for r in store.resumes.values() if r.get("user_id") == user_id)
     return {
         "id": user["id"],
         "name": user["name"],
+        "role": user.get("role", "job_seeker"),
         "headline": user.get("headline"),
         "location": user.get("location"),
         "preferred_location": user.get("preferred_location"),
         "about": user.get("about"),
         "skills": user.get("skills", []),
         "avatar_url": user.get("avatar_url"),
+        "banner_url": user.get("banner_url"),
+        "pronouns": user.get("pronouns"),
+        "open_to_work": user.get("open_to_work", True),
+        "work_preferences": user.get("work_preferences") or [],
+        "current_company": user.get("current_company"),
+        "education_label": user.get("education_label"),
+        "languages": user.get("languages") or ["English"],
+        "is_verified": bool(user.get("is_verified", False)),
+        "posted_jobs_count": posted_count,
+        "resumes_count": res_count,
         "created_at": user.get("created_at"),
     }

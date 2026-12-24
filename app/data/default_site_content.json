@@ -708,6 +708,53 @@
       }
     ]
   },
+  "profile_page": {
+    "banner_gradient": "linear-gradient(120deg, #17324D 0%, #0A66C2 55%, #1E40AF 100%)",
+    "open_to_work_arc_label": "#OPENTOWORK",
+    "open_to_cta": "Open to",
+    "add_section_cta": "Add section",
+    "enhance_profile_cta": "Edit profile",
+    "share_profile_cta": "Share profile",
+    "contact_info_label": "Contact info",
+    "open_to_work_title": "Open to work",
+    "open_to_work_visibility": "Verified employers on Desi Jobs",
+    "hiring_title": "Actively Hiring",
+    "hiring_subtitle": "Reviewing verified candidates across the USA",
+    "suggested_heading": "Suggested for you",
+    "private_badge": "Private to you",
+    "about_heading": "About",
+    "about_empty": "Add a brief summary about your work experience, preferred shifts, and strengths.",
+    "skills_heading": "Skills & Expertise",
+    "skills_empty": "Add top skills so US employers can match you faster.",
+    "profile_language_heading": "Profile language",
+    "public_url_heading": "Public profile & URL",
+    "similar_profiles_heading": "People in the Desi Jobs network",
+    "view_profile_cta": "View",
+    "show_similar_profiles": true,
+    "show_suggested_cards": true,
+    "work_preference_options": [
+      "On-site",
+      "Full-time",
+      "Part-time",
+      "Hybrid",
+      "Remote",
+      "Daily Wage"
+    ],
+    "language_options": [
+      "English",
+      "Hindi",
+      "Gujarati",
+      "Punjabi",
+      "Telugu",
+      "Tamil",
+      "Spanish"
+    ],
+    "pronoun_options": [
+      "He/Him",
+      "She/Her",
+      "They/Them"
+    ]
+  },
   "admin_dashboard": {
     "subtitle": "Ask anything, share your thoughts, or let's uncover insights together.",
     "insights_title": "Top 3 candidates likely to convert this week",

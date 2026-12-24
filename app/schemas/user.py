@@ -10,6 +10,13 @@ class UserBase(BaseModel):
     phone: Optional[str] = None
     role: str = "job_seeker"
     avatar_url: Optional[str] = None
+    banner_url: Optional[str] = None
+    pronouns: Optional[str] = None
+    open_to_work: bool = True
+    work_preferences: List[str] = []
+    current_company: Optional[str] = None
+    education_label: Optional[str] = None
+    languages: List[str] = ["English"]
     location: Optional[str] = None
     preferred_location: Optional[str] = None
     headline: Optional[str] = None
@@ -25,6 +32,13 @@ class UserUpdateRequest(BaseModel):
     last_name: Optional[str] = None
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
+    banner_url: Optional[str] = None
+    pronouns: Optional[str] = None
+    open_to_work: Optional[bool] = None
+    work_preferences: Optional[List[str]] = None
+    current_company: Optional[str] = None
+    education_label: Optional[str] = None
+    languages: Optional[List[str]] = None
     location: Optional[str] = None
     preferred_location: Optional[str] = None
     headline: Optional[str] = None
