@@ -360,7 +360,8 @@
     "auto_hide_filters_on_scroll": true,
     "auto_hide_navbar_on_scroll": true,
     "scroll_collapse_threshold_px": 48,
-    "collapsed_filters_button_label": "Search & Filters"
+    "collapsed_filters_button_label": "Search & Filters",
+    "hide_duplicate_search_on_auth_desktop": true
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
