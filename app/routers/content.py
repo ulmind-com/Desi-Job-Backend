@@ -121,6 +121,20 @@ def _merged(section: str) -> Any:
         if not isinstance(cities, list) or any(str(c).strip().lower() in NON_US_LEGACY_CITIES for c in cities):
             data["cities"] = copy.deepcopy(DEFAULTS["hero"]["cities"])
         data["countries"] = ["USA"]
+    elif section == "categories" and isinstance(data, dict):
+        default_photos: Dict[str, str] = {}
+        for group_key in ("items", "more_items"):
+            for def_item in DEFAULTS.get("categories", {}).get(group_key, []):
+                if isinstance(def_item, dict) and def_item.get("name") and def_item.get("photo"):
+                    default_photos[str(def_item["name"]).strip().lower()] = str(def_item["photo"])
+        for group_key in ("items", "more_items"):
+            group_list = data.get(group_key)
+            if isinstance(group_list, list):
+                for item in group_list:
+                    if isinstance(item, dict) and "photo" not in item:
+                        matched_photo = default_photos.get(str(item.get("name") or "").strip().lower())
+                        if matched_photo:
+                            item["photo"] = matched_photo
     elif section == "site" and isinstance(data, dict) and isinstance(data.get("nav"), list):
         default_vis_by_href: Dict[str, str] = {}
         for nav_item in DEFAULTS.get("site", {}).get("nav", []):

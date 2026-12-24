@@ -212,104 +212,124 @@
       {
         "name": "Hotel, Motel Front Desk Jobs",
         "providers": 28,
-        "icon": "hotel"
+        "icon": "hotel",
+        "photo": "/categories/hotel-front-desk.jpg"
       },
       {
         "name": "Dunkin, Tropical Drive-Thru Jobs",
         "providers": 34,
-        "icon": "coffee"
+        "icon": "coffee",
+        "photo": "/categories/drive-thru-coffee.jpg"
       },
       {
         "name": "Gas Station / Corner Store Jobs",
         "providers": 42,
-        "icon": "fuel"
+        "icon": "fuel",
+        "photo": "/categories/gas-station-store.jpg"
       },
       {
         "name": "Indian Cook & Kitchen Staff",
         "providers": 25,
-        "icon": "cook"
+        "icon": "cook",
+        "photo": "/categories/indian-cook-kitchen.jpg"
       },
       {
         "name": "Warehouse & Packaging",
         "providers": 29,
-        "icon": "truck"
+        "icon": "truck",
+        "photo": "/categories/warehouse-packaging.jpg"
       },
       {
         "name": "Restaurant Server & Busser",
         "providers": 22,
-        "icon": "food"
+        "icon": "food",
+        "photo": "/categories/restaurant-server.jpg"
       },
       {
         "name": "Housekeeping & Hotel Cleaning",
         "providers": 18,
-        "icon": "home"
+        "icon": "home",
+        "photo": "/categories/housekeeping-cleaning.jpg"
       },
       {
         "name": "Delivery & Truck Driver",
         "providers": 36,
-        "icon": "taxi"
+        "icon": "taxi",
+        "photo": "/categories/delivery-truck-driver.jpg"
       },
       {
         "name": "Convenience Store Cashier",
         "providers": 31,
-        "icon": "store"
+        "icon": "store",
+        "photo": "/categories/convenience-store-cashier.jpg"
       },
       {
         "name": "Handyman & Maintenance",
         "providers": 15,
-        "icon": "wrench"
+        "icon": "wrench",
+        "photo": "/categories/handyman-maintenance.jpg"
       }
     ],
     "more_items": [
       {
         "name": "Automotive & Mechanic",
         "providers": 14,
-        "icon": "car"
+        "icon": "car",
+        "photo": "/categories/automotive-mechanic.jpg"
       },
       {
         "name": "Bakery & Sweet Maker",
         "providers": 11,
-        "icon": "food"
+        "icon": "food",
+        "photo": "/categories/bakery-sweet-maker.jpg"
       },
       {
         "name": "Security Guard & Night Watch",
         "providers": 16,
-        "icon": "shield"
+        "icon": "shield",
+        "photo": "/categories/security-guard.jpg"
       },
       {
         "name": "Salon & Beauty Services",
         "providers": 12,
-        "icon": "sparkles"
+        "icon": "sparkles",
+        "photo": "/categories/salon-beauty.jpg"
       },
       {
         "name": "Construction & General Labor",
         "providers": 20,
-        "icon": "hammer"
+        "icon": "hammer",
+        "photo": "/categories/construction-labor.jpg"
       },
       {
         "name": "Electrician & Wireman",
         "providers": 9,
-        "icon": "zap"
+        "icon": "zap",
+        "photo": "/categories/electrician-wireman.jpg"
       },
       {
         "name": "Plumbing & Pipe Fitting",
         "providers": 8,
-        "icon": "plumbing"
+        "icon": "plumbing",
+        "photo": "/categories/plumbing-pipe.jpg"
       },
       {
         "name": "Moving & Packing Services",
         "providers": 13,
-        "icon": "truck"
+        "icon": "truck",
+        "photo": "/categories/moving-packing.jpg"
       },
       {
         "name": "Laundry & Dry Cleaning",
         "providers": 10,
-        "icon": "laundry"
+        "icon": "laundry",
+        "photo": "/categories/laundry-cleaning.jpg"
       },
       {
         "name": "Farm & Landscaping Worker",
         "providers": 9,
-        "icon": "leaf"
+        "icon": "leaf",
+        "photo": "/categories/farm-landscaping.jpg"
       }
     ]
   },

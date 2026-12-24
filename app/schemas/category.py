@@ -6,6 +6,7 @@ class CategoryBase(BaseModel):
     name: str
     slug: str
     icon: Optional[str] = "Briefcase"
+    photo: Optional[str] = None
     description: Optional[str] = None
     is_active: bool = True
     display_order: int = 0
@@ -16,6 +17,7 @@ class CategoryCreate(CategoryBase):
 class CategoryUpdate(BaseModel):
     name: Optional[str] = None
     icon: Optional[str] = None
+    photo: Optional[str] = None
     description: Optional[str] = None
     is_active: Optional[bool] = None
     display_order: Optional[int] = None

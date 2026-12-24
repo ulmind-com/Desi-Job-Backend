@@ -6,9 +6,38 @@ from fastapi import APIRouter, HTTPException, Depends, Query, Request, Response
 from app.schemas.category import CategoryCreate, CategoryUpdate
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
+from app.routers.content import DEFAULTS, _ensure_loaded, _merged, _persist, cache
 from app.services.seed_service import store
 
 router = APIRouter(prefix="/categories", tags=["Job Categories"])
+
+
+def _default_photo_by_name() -> dict[str, str]:
+    photos: dict[str, str] = {}
+    for group_key in ("items", "more_items"):
+        for item in DEFAULTS.get("categories", {}).get(group_key, []):
+            if isinstance(item, dict) and item.get("name") and item.get("photo"):
+                photos[str(item["name"]).strip().lower()] = str(item["photo"])
+    return photos
+
+
+async def _sync_category_photo_to_cms(cat_name: str, photo_url: str) -> None:
+    if not cat_name:
+        return
+    await _ensure_loaded()
+    current_cats = _merged("categories")
+    needle = cat_name.strip().lower()
+    changed = False
+    for group_key in ("items", "more_items"):
+        group_list = current_cats.get(group_key)
+        if isinstance(group_list, list):
+            for entry in group_list:
+                if isinstance(entry, dict) and str(entry.get("name") or "").strip().lower() == needle:
+                    entry["photo"] = photo_url
+                    changed = True
+    if changed:
+        cache.sections["categories"] = current_cats
+        await _persist("categories")
 
 @router.get("")
 async def list_categories(
@@ -32,9 +61,12 @@ async def list_categories(
             if j.get("category_id"):
                 by_cat_id[j["category_id"]] += 1
 
+    default_photos = _default_photo_by_name()
     cats = []
     for cat_id, cat in store.categories.items():
         c_copy = cat.copy()
+        if "photo" not in c_copy or not c_copy.get("photo"):
+            c_copy["photo"] = default_photos.get(str(cat.get("name") or "").strip().lower(), "")
         c_copy["jobs_count"] = max(by_cat_name.get(cat["name"], 0), by_cat_id.get(cat_id, 0))
         cats.append(c_copy)
 
@@ -54,6 +86,7 @@ async def create_category(req: CategoryCreate, admin: dict = Depends(require_adm
         "name": req.name,
         "slug": req.slug,
         "icon": req.icon or "Briefcase",
+        "photo": req.photo or "",
         "description": req.description,
         "is_active": req.is_active,
         "display_order": req.display_order,
@@ -63,6 +96,8 @@ async def create_category(req: CategoryCreate, admin: dict = Depends(require_adm
     }
     store.categories[cat_id] = new_cat
     store.save_state(bump_catalog=True)
+    if req.photo is not None:
+        await _sync_category_photo_to_cms(req.name, req.photo)
     return new_cat
 
 @router.patch("/{category_id}")
@@ -77,6 +112,8 @@ async def update_category(category_id: str, req: CategoryUpdate, admin: dict = D
             cat[k] = v
     cat["updated_at"] = datetime.now(timezone.utc)
     store.save_state(bump_catalog=True)
+    if "photo" in data and data["photo"] is not None:
+        await _sync_category_photo_to_cms(cat.get("name", ""), str(data["photo"]))
     return cat
 
 @router.delete("/{category_id}")
