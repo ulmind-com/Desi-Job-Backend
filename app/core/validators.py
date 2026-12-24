@@ -100,17 +100,18 @@ def validate_job_submission(
 ) -> Tuple[str, str, str]:
     """Validate job posting quality against Backend CMS policy so placeholder strings like 'aa' cannot be published."""
     cfg = policy or {}
-    min_title_len = max(3, int(cfg.get("min_title_length", 5)))
+    min_title_len = max(3, int(cfg.get("min_title_length", 4)))
     min_company_len = max(2, int(cfg.get("min_company_length", 2)))
-    min_desc_len = max(15, int(cfg.get("min_description_length", 40)))
-    min_desc_words = max(3, int(cfg.get("min_description_words", 6)))
+    min_desc_len = max(12, int(cfg.get("min_description_length", 20)))
+    min_desc_words = max(3, int(cfg.get("min_description_words", 5)))
+    min_unique_words = max(2, int(cfg.get("min_unique_description_words", 4)))
     reject_placeholder = bool(cfg.get("reject_placeholder_text", True))
     require_letters = bool(cfg.get("require_meaningful_letters", True))
     blocked_words: Set[str] = {
         str(w).strip().lower()
         for w in (
             cfg.get("blocked_placeholder_words")
-            or ["aa", "aaa", "aaaa", "abc", "abcd", "asdf", "qwerty", "test", "testing", "dummy", "sample", "none", "na", "n/a", "xxx", "zzz", "job", "work"]
+            or ["aa", "aaa", "aaaa", "bb", "bbb", "abc", "abcd", "asdf", "qwerty", "test", "testing", "dummy", "sample", "none", "na", "n/a", "xxx", "zzz"]
         )
         if str(w).strip()
     }
@@ -119,8 +120,10 @@ def validate_job_submission(
     clean_company = " ".join((company or "").split())
     clean_desc = "\n".join(line.strip() for line in (description or "").strip().splitlines() if line.strip())
 
-    if len(clean_title) < min_title_len or _is_placeholder_or_gibberish(
-        clean_title, blocked_words, reject_placeholder, require_letters
+    if (
+        len(clean_title) < min_title_len
+        or clean_title.lower() in {"job", "work"}
+        or _is_placeholder_or_gibberish(clean_title, blocked_words, reject_placeholder, require_letters)
     ):
         raise ValueError(
             f"Please enter a clear, real Job Title (at least {min_title_len} characters, e.g. 'Store Cashier' or 'Front Desk Clerk')."
@@ -139,16 +142,21 @@ def validate_job_submission(
         if w.strip()
     ]
     meaningful_words = [
-        w for w in desc_words if len(w) >= 2 and len(set(w)) > 1 and w not in blocked_words
+        w
+        for w in desc_words
+        if any(ch.isalpha() for ch in w)
+        and not (len(w) >= 2 and len(set(w)) == 1)
+        and w not in blocked_words
     ]
     if (
         len(clean_desc) < min_desc_len
         or len(meaningful_words) < min_desc_words
+        or len(set(meaningful_words)) < min_unique_words
         or clean_desc.lower() == clean_title.lower()
         or _is_placeholder_or_gibberish(clean_desc, blocked_words, reject_placeholder, require_letters)
     ):
         raise ValueError(
-            f"Please provide a detailed Job Description (at least {min_desc_len} characters and {min_desc_words} real words describing duties, shift, or contact details)."
+            f"Please write a clear Job Description with at least {min_desc_words} real words (e.g. 'We have a job opening in our gas station for cashier')."
         )
 
     if float(min_salary or 0) <= 0 or float(max_salary or 0) < float(min_salary or 0):

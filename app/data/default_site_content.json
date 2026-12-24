@@ -1480,16 +1480,19 @@
     ]
   },
   "post_job": {
-    "min_title_length": 5,
+    "min_title_length": 4,
     "min_company_length": 2,
-    "min_description_length": 40,
-    "min_description_words": 6,
+    "min_description_length": 20,
+    "min_description_words": 5,
+    "min_unique_description_words": 4,
     "reject_placeholder_text": true,
     "require_meaningful_letters": true,
     "blocked_placeholder_words": [
       "aa",
       "aaa",
       "aaaa",
+      "bb",
+      "bbb",
       "abc",
       "abcd",
       "asdf",
@@ -1502,9 +1505,7 @@
       "na",
       "n/a",
       "xxx",
-      "zzz",
-      "job",
-      "work"
+      "zzz"
     ]
   }
 }
