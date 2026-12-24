@@ -122,17 +122,25 @@ def _merged(section: str) -> Any:
             data["cities"] = copy.deepcopy(DEFAULTS["hero"]["cities"])
         data["countries"] = ["USA"]
     elif section == "categories" and isinstance(data, dict):
-        default_photos: Dict[str, str] = {}
+        cat_defaults = DEFAULTS.get("categories", {})
+        aliases_raw = data.get("photo_aliases") or cat_defaults.get("photo_aliases") or {}
+        default_photos: Dict[str, str] = {
+            str(k).strip().lower(): str(v)
+            for k, v in aliases_raw.items()
+            if str(k).strip() and str(v).strip()
+        }
         for group_key in ("items", "more_items"):
-            for def_item in DEFAULTS.get("categories", {}).get(group_key, []):
+            for def_item in cat_defaults.get(group_key, []):
                 if isinstance(def_item, dict) and def_item.get("name") and def_item.get("photo"):
                     default_photos[str(def_item["name"]).strip().lower()] = str(def_item["photo"])
         for group_key in ("items", "more_items"):
             group_list = data.get(group_key)
             if isinstance(group_list, list):
                 for item in group_list:
-                    if isinstance(item, dict) and "photo" not in item:
-                        matched_photo = default_photos.get(str(item.get("name") or "").strip().lower())
+                    if isinstance(item, dict) and not str(item.get("photo") or "").strip():
+                        name_key = str(item.get("name") or "").strip().lower()
+                        icon_key = str(item.get("icon") or "").strip().lower()
+                        matched_photo = default_photos.get(name_key) or default_photos.get(icon_key)
                         if matched_photo:
                             item["photo"] = matched_photo
     elif section == "site" and isinstance(data, dict) and isinstance(data.get("nav"), list):

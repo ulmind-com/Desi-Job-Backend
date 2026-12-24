@@ -13,9 +13,15 @@ router = APIRouter(prefix="/categories", tags=["Job Categories"])
 
 
 def _default_photo_by_name() -> dict[str, str]:
-    photos: dict[str, str] = {}
+    cat_defaults = DEFAULTS.get("categories", {})
+    aliases_raw = cat_defaults.get("photo_aliases") or {}
+    photos: dict[str, str] = {
+        str(k).strip().lower(): str(v)
+        for k, v in aliases_raw.items()
+        if str(k).strip() and str(v).strip()
+    }
     for group_key in ("items", "more_items"):
-        for item in DEFAULTS.get("categories", {}).get(group_key, []):
+        for item in cat_defaults.get(group_key, []):
             if isinstance(item, dict) and item.get("name") and item.get("photo"):
                 photos[str(item["name"]).strip().lower()] = str(item["photo"])
     return photos

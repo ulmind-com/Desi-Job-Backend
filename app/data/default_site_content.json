@@ -393,7 +393,23 @@
         "icon": "leaf",
         "photo": "/categories/farm-landscaping.jpg"
       }
-    ]
+    ],
+    "photo_aliases": {
+      "gas station / convenience store jobs": "/categories/gas-station-store.jpg",
+      "gas station / corner store jobs": "/categories/gas-station-store.jpg",
+      "subway or restaurant server": "/categories/restaurant-server.jpg",
+      "restaurant server & busser": "/categories/restaurant-server.jpg",
+      "truck driver": "/categories/delivery-truck-driver.jpg",
+      "delivery & truck driver": "/categories/delivery-truck-driver.jpg",
+      "baby sitter": "/categories/baby-sitter.jpg",
+      "babysitter": "/categories/baby-sitter.jpg",
+      "baby sitting": "/categories/baby-sitter.jpg",
+      "childcare": "/categories/baby-sitter.jpg",
+      "fuel": "/categories/gas-station-store.jpg",
+      "food": "/categories/restaurant-server.jpg",
+      "truckdriver": "/categories/delivery-truck-driver.jpg",
+      "taxi": "/categories/delivery-truck-driver.jpg"
+    }
   },
   "steps": {
     "pill": "Steps",
