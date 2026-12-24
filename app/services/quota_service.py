@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.services.seed_service import _default_monetization_config, store
@@ -374,23 +374,57 @@ def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker")
     return False, build_quota_payload(user)
 
 
-def record_pending_stripe_session(user_id: str, session_id: str, pending_job_id: Optional[str] = None, unlock_type: str = "job") -> None:
+def record_pending_stripe_session(
+    user_id: str,
+    session_id: str,
+    pending_job_id: Optional[str] = None,
+    unlock_type: str = "job",
+    amount_cents: Optional[int] = None,
+    batch_size: Optional[int] = None,
+) -> None:
     user = store.users.get(user_id)
     if not user:
         return
+    cfg = get_monetization_config()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    resolved_cents = (
+        int(amount_cents)
+        if amount_cents is not None
+        else int(
+            round(
+                (cfg["candidate_unlock_price_usd"] if unlock_type == "candidate" else cfg["job_unlock_price_usd"])
+                * 100
+            )
+        )
+    )
+    resolved_batch = (
+        int(batch_size)
+        if batch_size is not None
+        else (cfg["candidate_free_contact_limit"] if unlock_type == "candidate" else cfg["job_free_limit"])
+    )
     if unlock_type == "candidate":
         cq = ensure_candidate_quota_record(user)
         cq["stripe_sessions"][session_id] = {
             "status": "pending",
+            "unlock_type": "candidate",
             "pending_candidate_id": pending_job_id,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "amount_cents": resolved_cents,
+            "amount_usd": round(resolved_cents / 100, 2),
+            "currency": "usd",
+            "batch_size": resolved_batch,
+            "created_at": now_iso,
         }
     else:
         q = ensure_quota_record(user)
         q["stripe_sessions"][session_id] = {
             "status": "pending",
+            "unlock_type": "job",
             "pending_job_id": pending_job_id,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "amount_cents": resolved_cents,
+            "amount_usd": round(resolved_cents / 100, 2),
+            "currency": "usd",
+            "batch_size": resolved_batch,
+            "created_at": now_iso,
         }
     store.save_state(immediate=True, scope="core")
 
@@ -406,19 +440,37 @@ def grant_paid_batch(
     if not user:
         return False, get_quota_status(user_id)
 
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+
     if unlock_type == "candidate":
         cq = ensure_candidate_quota_record(user)
         existing = cq["stripe_sessions"].get(session_id)
         if isinstance(existing, dict) and existing.get("status") == "credited":
             return False, get_candidate_quota_status(user_id)
-        cq["credits_remaining"] = max(0, int(cq.get("credits_remaining", 0))) + cfg["candidate_free_contact_limit"]
+        batch_added = cfg["candidate_free_contact_limit"]
+        cq["credits_remaining"] = max(0, int(cq.get("credits_remaining", 0))) + batch_added
         cq["cooldown_until"] = None
         cq["total_paid_unlocks"] = int(cq.get("total_paid_unlocks", 0)) + 1
         cq["stripe_sessions"][session_id] = {
+            **(existing if isinstance(existing, dict) else {}),
             "status": "credited",
+            "unlock_type": "candidate",
             "amount_cents": amount_cents,
-            "credited_at": datetime.now(timezone.utc).isoformat(),
+            "amount_usd": round(amount_cents / 100, 2),
+            "currency": "usd",
+            "batch_size": batch_added,
+            "credited_at": now_iso,
         }
+        store.audit_logs.append({
+            "id": f"pay_{int(now_dt.timestamp())}",
+            "admin_email": user.get("email", user_id),
+            "action": "STRIPE_PAYMENT_CREDITED",
+            "resource_type": "PAYMENT",
+            "resource_id": session_id,
+            "details": f"{user.get('name', user_id)} paid ${round(amount_cents / 100, 2):.2f} USD to unlock +{batch_added} candidate contacts",
+            "timestamp": now_dt,
+        })
         store.save_state(immediate=True, scope="core")
         return True, get_candidate_quota_status(user_id)
 
@@ -427,14 +479,165 @@ def grant_paid_batch(
     if isinstance(existing, dict) and existing.get("status") == "credited":
         return False, build_quota_payload(user)
 
-    q["credits_remaining"] = max(0, int(q.get("credits_remaining", 0))) + cfg["job_free_limit"]
+    batch_added = cfg["job_free_limit"]
+    q["credits_remaining"] = max(0, int(q.get("credits_remaining", 0))) + batch_added
     q["max_unlocked_page"] = max(1, int(q.get("max_unlocked_page", 1))) + 1
     q["cooldown_until"] = None
     q["total_paid_unlocks"] = int(q.get("total_paid_unlocks", 0)) + 1
     q["stripe_sessions"][session_id] = {
+        **(existing if isinstance(existing, dict) else {}),
         "status": "credited",
+        "unlock_type": "job",
         "amount_cents": amount_cents,
-        "credited_at": datetime.now(timezone.utc).isoformat(),
+        "amount_usd": round(amount_cents / 100, 2),
+        "currency": "usd",
+        "batch_size": batch_added,
+        "credited_at": now_iso,
     }
+    store.audit_logs.append({
+        "id": f"pay_{int(now_dt.timestamp())}",
+        "admin_email": user.get("email", user_id),
+        "action": "STRIPE_PAYMENT_CREDITED",
+        "resource_type": "PAYMENT",
+        "resource_id": session_id,
+        "details": f"{user.get('name', user_id)} paid ${round(amount_cents / 100, 2):.2f} USD to unlock +{batch_added} jobs & page {q['max_unlocked_page']}",
+        "timestamp": now_dt,
+    })
     store.save_state(immediate=True, scope="core")
     return True, build_quota_payload(user)
+
+
+def _ts_to_iso(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return dt.isoformat()
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def list_admin_payments(
+    status_filter: Optional[str] = None,
+    unlock_type_filter: Optional[str] = None,
+    q: Optional[str] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Aggregate real Stripe unlock transactions across all registered users."""
+    cfg = get_monetization_config()
+    records: List[Dict[str, Any]] = []
+    paying_users: set = set()
+    total_revenue_cents = 0
+    job_revenue_cents = 0
+    candidate_revenue_cents = 0
+    credited_count = 0
+    pending_count = 0
+
+    for uid, user in store.users.items():
+        if not isinstance(user, dict):
+            continue
+        for field_name, default_type in (("job_quota", "job"), ("candidate_quota", "candidate")):
+            quota_obj = user.get(field_name)
+            if not isinstance(quota_obj, dict):
+                continue
+            sessions = quota_obj.get("stripe_sessions")
+            if not isinstance(sessions, dict):
+                continue
+            for sess_id, meta in sessions.items():
+                if not isinstance(meta, dict):
+                    continue
+                tx_status = str(meta.get("status") or "pending").lower()
+                tx_type = str(meta.get("unlock_type") or default_type).lower()
+                default_cents = int(
+                    round(
+                        (cfg["candidate_unlock_price_usd"] if tx_type == "candidate" else cfg["job_unlock_price_usd"])
+                        * 100
+                    )
+                )
+                amount_cents = int(meta.get("amount_cents") if meta.get("amount_cents") is not None else default_cents)
+                amount_usd = round(amount_cents / 100, 2)
+                batch_sz = int(
+                    meta.get("batch_size")
+                    or (cfg["candidate_free_contact_limit"] if tx_type == "candidate" else cfg["job_free_limit"])
+                )
+                created_iso = _ts_to_iso(meta.get("created_at"))
+                credited_iso = _ts_to_iso(meta.get("credited_at"))
+                sort_ts = credited_iso or created_iso or ""
+
+                target_job_id = meta.get("pending_job_id")
+                target_job = store.jobs.get(target_job_id) if target_job_id else None
+                target_cand_id = meta.get("pending_candidate_id")
+                target_cand = store.users.get(target_cand_id) if target_cand_id else None
+
+                if tx_status == "credited":
+                    credited_count += 1
+                    total_revenue_cents += amount_cents
+                    paying_users.add(uid)
+                    if tx_type == "candidate":
+                        candidate_revenue_cents += amount_cents
+                    else:
+                        job_revenue_cents += amount_cents
+                else:
+                    pending_count += 1
+
+                records.append({
+                    "session_id": sess_id,
+                    "user_id": uid,
+                    "user_name": user.get("name") or "User",
+                    "user_email": user.get("email") or "",
+                    "user_phone": user.get("phone") or "",
+                    "user_role": user.get("role") or "job_seeker",
+                    "unlock_type": tx_type,
+                    "status": tx_status,
+                    "amount_cents": amount_cents,
+                    "amount_usd": amount_usd,
+                    "currency": str(meta.get("currency") or "usd").upper(),
+                    "batch_size": batch_sz,
+                    "pending_job_id": target_job_id,
+                    "pending_job_title": target_job.get("title") if target_job else None,
+                    "pending_candidate_id": target_cand_id,
+                    "pending_candidate_name": target_cand.get("name") if target_cand else None,
+                    "created_at": created_iso,
+                    "credited_at": credited_iso,
+                    "timestamp": sort_ts,
+                    "user_total_paid_unlocks": int(quota_obj.get("total_paid_unlocks", 0)),
+                    "user_unlocked_count": len(
+                        quota_obj.get("unlocked_candidate_ids" if tx_type == "candidate" else "unlocked_job_ids") or []
+                    ),
+                })
+
+    records.sort(key=lambda r: r.get("timestamp") or "", reverse=True)
+
+    filtered = records
+    if status_filter and status_filter.lower() in ("credited", "pending"):
+        sf = status_filter.lower()
+        filtered = [r for r in filtered if r["status"] == sf]
+    if unlock_type_filter and unlock_type_filter.lower() in ("job", "candidate"):
+        tf = unlock_type_filter.lower()
+        filtered = [r for r in filtered if r["unlock_type"] == tf]
+    if q and q.strip():
+        needle = q.strip().lower()
+        filtered = [
+            r
+            for r in filtered
+            if needle in (r.get("user_name") or "").lower()
+            or needle in (r.get("user_email") or "").lower()
+            or needle in (r.get("session_id") or "").lower()
+            or needle in (r.get("pending_job_title") or "").lower()
+        ]
+
+    summary = {
+        "total_revenue_usd": round(total_revenue_cents / 100, 2),
+        "total_revenue_cents": total_revenue_cents,
+        "job_unlock_revenue_usd": round(job_revenue_cents / 100, 2),
+        "candidate_unlock_revenue_usd": round(candidate_revenue_cents / 100, 2),
+        "credited_count": credited_count,
+        "pending_count": pending_count,
+        "total_sessions": len(records),
+        "unique_paying_users": len(paying_users),
+        "configured_job_unlock_price_usd": cfg["job_unlock_price_usd"],
+        "configured_job_batch_limit": cfg["job_free_limit"],
+        "configured_candidate_unlock_price_usd": cfg["candidate_unlock_price_usd"],
+        "configured_candidate_batch_limit": cfg["candidate_free_contact_limit"],
+    }
+    return filtered, summary

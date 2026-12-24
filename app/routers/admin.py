@@ -7,7 +7,7 @@ from pydantic import BaseModel, EmailStr
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.services.seed_service import store
-from app.services.quota_service import get_monetization_config, update_monetization_config
+from app.services.quota_service import get_monetization_config, list_admin_payments, update_monetization_config
 from app.services.telemetry_service import (
     add_allowed_ip,
     build_admin_traffic_intelligence,
@@ -1508,6 +1508,29 @@ async def admin_update_monetization_config(
         admin_email=admin.get("email", "admin"),
     )
     return {"ok": True, "monetization_config": updated}
+
+
+@router.get("/payments")
+async def admin_list_payments(
+    status: Optional[str] = Query(None, description="Filter by credited or pending"),
+    unlock_type: Optional[str] = Query(None, description="Filter by job or candidate"),
+    q: Optional[str] = Query(None, description="Search by payer name, email, job title, or Stripe session ID"),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+    admin: dict = Depends(require_admin),
+):
+    """List all real Stripe unlock payments and revenue metrics for Admin dashboard."""
+    items, summary = list_admin_payments(
+        status_filter=status,
+        unlock_type_filter=unlock_type,
+        q=q,
+    )
+    paged, meta = paginate_items(items, page, limit)
+    return {
+        "summary": summary,
+        "payments": paged,
+        **meta,
+    }
 
 
 class AssignHiringManagerRequest(BaseModel):

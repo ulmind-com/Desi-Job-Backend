@@ -195,7 +195,14 @@ async def create_checkout_session(
     if not session_id or not checkout_url:
         raise HTTPException(status_code=502, detail="Stripe returned an incomplete checkout session")
 
-    record_pending_stripe_session(user_id, session_id, req.pending_job_id, unlock_type=u_type)
+    record_pending_stripe_session(
+        user_id,
+        session_id,
+        req.pending_job_id,
+        unlock_type=u_type,
+        amount_cents=price_cents,
+        batch_size=batch_size,
+    )
     return {"checkout_url": checkout_url, "session_id": session_id}
 
 
