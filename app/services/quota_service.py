@@ -242,6 +242,9 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
 
     credits_remaining = max(0, int(q.get("credits_remaining", 0)))
     batch_size = cfg["job_free_limit"]
+    if credits_remaining > batch_size and int(q.get("total_paid_unlocks", 0)) == 0 and len(q.get("unlocked_job_ids") or []) == 0:
+        credits_remaining = batch_size
+        q["credits_remaining"] = batch_size
     credits_used = max(0, batch_size - credits_remaining)
     is_locked = cfg["job_view_quota_enabled"] and seconds_remaining > 0 and credits_remaining <= 0
 
@@ -313,6 +316,10 @@ def access_job_for_user(
 
     changed = _refresh_cooldown_if_expired(q, now)
     credits = max(0, int(q.get("credits_remaining", 0)))
+    if credits > cfg["job_free_limit"] and int(q.get("total_paid_unlocks", 0)) == 0 and len(q.get("unlocked_job_ids") or []) == 0:
+        credits = cfg["job_free_limit"]
+        q["credits_remaining"] = credits
+        changed = True
 
     if credits > 0:
         q["unlocked_job_ids"].append(job_id)
@@ -326,6 +333,12 @@ def access_job_for_user(
         job["views_count"] = int(job.get("views_count", 0)) + 1
         store.save_state(immediate=False, scope="core")
         return True, False, build_quota_payload(user)
+
+    if not q.get("cooldown_until"):
+        q["cooldown_until"] = (
+            now + timedelta(hours=cfg["job_cooldown_hours"])
+        ).isoformat()
+        changed = True
 
     if changed:
         store.save_state(immediate=False, scope="core")

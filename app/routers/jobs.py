@@ -55,7 +55,7 @@ async def list_jobs(
     posted_within: Optional[str] = Query(None, description="Filter by recency: 24h | week | month"),
     early_applicant: Optional[bool] = Query(None, description="Only jobs with under 10 applicants"),
     page: int = Query(1, ge=1),
-    limit: int = Query(10, ge=1, le=50)
+    limit: int = Query(9, ge=1, le=50)
 ):
     resolved_state = resolve_us_state(state) if (state and state.lower() != "all") else None
     expanded_query = await expand_query(q) if (q and q.strip()) else None
@@ -364,7 +364,7 @@ async def get_job_details(job_id: str):
 @router.post("/{job_id}/access")
 async def access_job_details(job_id: str, user: dict = Depends(require_auth)):
     """
-    Verify / unlock full job details for an authenticated user under the 10-job + 24h/$10 quota model.
+    Verify / unlock full job details for an authenticated user under the configured batch + 24h/$10 quota model.
     Previously unlocked jobs always stay unlocked without deducting credits.
     """
     job = store.jobs.get(job_id)

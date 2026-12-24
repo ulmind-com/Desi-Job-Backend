@@ -69,7 +69,7 @@ class Settings(BaseSettings):
     STRIPE_PUBLISHABLE_KEY: str = os.getenv("STRIPE_PUBLISHABLE_KEY", "")
     STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
     STRIPE_PRICE_USD_CENTS: int = int(os.getenv("STRIPE_PRICE_USD_CENTS", "1000"))
-    JOB_VIEW_BATCH_LIMIT: int = int(os.getenv("JOB_VIEW_BATCH_LIMIT", "10"))
+    JOB_VIEW_BATCH_LIMIT: int = int(os.getenv("JOB_VIEW_BATCH_LIMIT", "9"))
     JOB_VIEW_COOLDOWN_HOURS: int = int(os.getenv("JOB_VIEW_COOLDOWN_HOURS", "24"))
 
     # Super Admin Defaults

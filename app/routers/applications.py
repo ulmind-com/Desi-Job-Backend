@@ -14,7 +14,7 @@ from app.services.email_service import (
     send_forward_to_hiring_manager_email,
     send_status_update_email,
 )
-from app.services.quota_service import access_job_for_user
+from app.services.quota_service import access_job_for_user, get_monetization_config
 
 router = APIRouter(prefix="/applications", tags=["Applications"])
 
@@ -33,7 +33,7 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
         if app.get("job_id") == req.job_id and app.get("user_id") == user_id:
             raise HTTPException(status_code=400, detail="You have already applied for this position")
 
-    # Enforce 10-job view/unlock quota so Apply Now cannot bypass the gate on unseen jobs
+    # Enforce configured free job view/unlock quota so Apply Now cannot bypass the gate on unseen jobs
     allowed, _, quota = access_job_for_user(
         user_id=user_id,
         job_id=req.job_id,
@@ -41,11 +41,15 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
         job=job,
     )
     if not allowed:
+        mon_cfg = get_monetization_config()
+        limit_n = mon_cfg["job_free_limit"]
+        hours_n = mon_cfg["job_cooldown_hours"]
+        price_n = mon_cfg["job_unlock_price_usd"]
         raise HTTPException(
             status_code=402,
             detail={
                 "code": "QUOTA_EXCEEDED",
-                "message": "You have used all 10 job views for this period. Wait 24 hours or unlock 10 more jobs for $10.",
+                "message": f"You have used all {limit_n} job views for this period. Wait {hours_n} hours or unlock {limit_n} more jobs for ${price_n}.",
                 "quota": quota,
             },
         )
