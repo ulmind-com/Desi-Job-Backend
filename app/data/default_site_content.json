@@ -361,7 +361,10 @@
     "auto_hide_navbar_on_scroll": true,
     "scroll_collapse_threshold_px": 48,
     "collapsed_filters_button_label": "Search & Filters",
-    "hide_duplicate_search_on_auth_desktop": true
+    "hide_duplicate_search_on_auth_desktop": true,
+    "job_contact_orange_note_enabled": true,
+    "job_contact_orange_note_title": "Direct Owner Contact:",
+    "job_contact_orange_note_text": "Note: Check the job description below for the employer's phone number — Call, SMS, or WhatsApp directly to get in touch with the job owner."
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
