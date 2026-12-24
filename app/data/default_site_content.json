@@ -350,7 +350,13 @@
     "apply_cta_label": "Easy Apply",
     "full_view_label": "Open Full View",
     "empty_title": "No jobs matched your criteria",
-    "empty_subtitle": "Try widening your search terms or selecting another state or city."
+    "empty_subtitle": "Try widening your search terms or selecting another state or city.",
+    "quota_toast_duration_ms": 5500,
+    "quota_toast_title_template": "Checked {used} of {total} Free Jobs",
+    "quota_toast_subtitle_template": "{remaining} free views remaining · {unlocked} unlocked stay free anytime",
+    "quota_toast_locked_title": "{total}-Job Free Batch Complete",
+    "quota_toast_locked_subtitle": "Wait 24h or unlock {total} more jobs for ${price}. {unlocked} unlocked stay free.",
+    "quota_toast_unlock_cta": "Unlock Next {total} (${price})"
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",

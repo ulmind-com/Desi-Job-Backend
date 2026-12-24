@@ -201,11 +201,14 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         seconds_remaining = max(0, int((cooldown_dt - now).total_seconds()))
 
     credits_remaining = max(0, int(q.get("credits_remaining", 0)))
+    batch_size = cfg["job_free_limit"]
+    credits_used = max(0, batch_size - credits_remaining)
     is_locked = cfg["job_view_quota_enabled"] and seconds_remaining > 0 and credits_remaining <= 0
 
     return {
         "credits_remaining": credits_remaining,
-        "batch_size": cfg["job_free_limit"],
+        "credits_used": credits_used,
+        "batch_size": batch_size,
         "max_unlocked_page": max(1, int(q.get("max_unlocked_page", 1))),
         "unlocked_count": len(q["unlocked_job_ids"]),
         "unlocked_job_ids": list(q["unlocked_job_ids"]),
@@ -227,6 +230,7 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
     if not user:
         return {
             "credits_remaining": cfg["job_free_limit"],
+            "credits_used": 0,
             "batch_size": cfg["job_free_limit"],
             "max_unlocked_page": 1,
             "unlocked_count": 0,
