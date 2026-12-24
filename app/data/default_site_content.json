@@ -631,8 +631,13 @@
     "note": "Moderation Hours: 24/7 automated AI verification",
     "support_title": "Platform Support",
     "compact_mode": true,
-    "max_width": "5xl",
+    "max_width": "6xl",
     "copyright": "© 2026 HireADesi. All rights reserved.",
+    "credit_label": "Designed and Developed by",
+    "credit_url": "https://www.ulmind.com",
+    "credit_logo": "/assets/ulmind.png",
+    "credit_alt": "Ulmind",
+    "credit_logo_height_px": 24,
     "bottom_links": [
       {
         "name": "About Us",
