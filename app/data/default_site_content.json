@@ -475,12 +475,22 @@
   },
   "footer": {
     "brand": "DESI JOBS",
-    "about": "Leading verified recruitment and job application platform. Connecting skilled job seekers, verified professionals, and employers seamlessly.",
+    "about": "Leading verified recruitment and job application platform connecting job seekers and US employers seamlessly.",
     "location": "Global Remote & Local Job Centers",
     "email": "support@hireadesi.com",
     "phone": "+1 (800) 555-DESI",
     "note": "Moderation Hours: 24/7 automated AI verification",
+    "support_title": "Platform Support",
+    "compact_mode": true,
+    "max_width": "5xl",
     "copyright": "© 2026 HireADesi. All rights reserved.",
+    "bottom_links": [
+      { "name": "About Us", "href": "/about" },
+      { "name": "Jobs by State", "href": "/locations" },
+      { "name": "For Employers", "href": "/employers" },
+      { "name": "Privacy Policy", "href": "/privacy-policy" },
+      { "name": "Terms & Conditions", "href": "/terms" }
+    ],
     "columns": [
       {
         "title": "For Job Seekers",
