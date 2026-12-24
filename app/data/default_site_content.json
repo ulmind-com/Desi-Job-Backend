@@ -356,7 +356,11 @@
     "quota_toast_subtitle_template": "{remaining} free views remaining · {unlocked} unlocked stay free anytime",
     "quota_toast_locked_title": "{total}-Job Free Batch Complete",
     "quota_toast_locked_subtitle": "Wait 24h or unlock {total} more jobs for ${price}. {unlocked} unlocked stay free.",
-    "quota_toast_unlock_cta": "Unlock Next {total} (${price})"
+    "quota_toast_unlock_cta": "Unlock Next {total} (${price})",
+    "auto_hide_filters_on_scroll": true,
+    "auto_hide_navbar_on_scroll": true,
+    "scroll_collapse_threshold_px": 48,
+    "collapsed_filters_button_label": "Search & Filters"
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
