@@ -502,7 +502,30 @@
     "candidate_unlock_button_label": "Unlock Contact",
     "category_gate_title": "Showing first {limit} of {total} openings — Wait {hours}h or unlock more for ${price}",
     "category_gate_subtitle": "You have reached the {limit}-job free preview limit. Wait {hours} hours or unlock more openings instantly to browse page 2+.",
-    "category_gate_cta": "Unlock More Jobs (${price})"
+    "category_gate_cta": "Unlock More Jobs (${price})",
+    "mobile_linkedin_header_enabled": true,
+    "mobile_bottom_nav_enabled": true,
+    "mobile_bottom_sheet_enabled": true,
+    "mobile_show_list_thumbnails": true,
+    "mobile_hide_duplicate_search": true,
+    "mobile_search_placeholder": "Describe the job you want...",
+    "mobile_section_title": "Jobs that match your profile",
+    "mobile_section_subtitle": "Based on your profile, location, and active filters",
+    "mobile_preferences_pill_label": "Preferences",
+    "mobile_tracker_pill_label": "Job tracker",
+    "mobile_post_job_pill_label": "Post a job",
+    "mobile_all_filters_label": "All filters",
+    "mobile_match_banner_title": "Your profile and resume match key qualifications",
+    "mobile_match_banner_cta": "Show match details",
+    "mobile_show_all_label": "Show all",
+    "mobile_full_page_label": "Full view",
+    "mobile_bottom_nav_items": [
+      { "label": "Home", "href": "/", "icon": "home", "tab": "home" },
+      { "label": "Candidates", "href": "/candidates", "icon": "users", "tab": "candidates" },
+      { "label": "Jobs", "href": "/jobs", "icon": "briefcase", "tab": "jobs" },
+      { "label": "Alerts", "href": "/dashboard", "icon": "bell", "tab": "alerts", "action": "notifications" },
+      { "label": "Post Job", "href": "/post-job", "icon": "plus_square", "tab": "post" }
+    ]
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
