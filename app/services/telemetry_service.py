@@ -13,7 +13,7 @@ from fastapi import Request
 
 from app.core.config import settings
 from app.core.pagination import paginate_items
-from app.services.seed_service import _default_security_policy, store
+from app.services.seed_service import _default_cookie_config, _default_security_policy, store
 
 logger = logging.getLogger(__name__)
 
@@ -937,14 +937,29 @@ async def record_telemetry_event(
 
 
 def get_cookie_config() -> Dict[str, Any]:
-    return dict(store.cookie_config or {})
+    return {**_default_cookie_config(), **(store.cookie_config or {})}
 
 
 def update_cookie_config(updates: Dict[str, Any], admin_email: str = "admin") -> Dict[str, Any]:
-    cfg = dict(store.cookie_config or {})
-    for key in ("enabled", "title", "message", "reject_label", "accept_label", "accept_all_label", "privacy_url"):
+    cfg = get_cookie_config()
+    for key in (
+        "enabled",
+        "title",
+        "message",
+        "reject_label",
+        "accept_label",
+        "accept_all_label",
+        "privacy_url",
+        "hide_pill_until_hover",
+        "pill_label",
+    ):
         if key in updates and updates[key] is not None:
             cfg[key] = updates[key]
+    if "corner_hover_zone_px" in updates and updates["corner_hover_zone_px"] is not None:
+        try:
+            cfg["corner_hover_zone_px"] = max(40, min(300, int(updates["corner_hover_zone_px"])))
+        except (TypeError, ValueError):
+            pass
     store.cookie_config = cfg
     store.audit_logs.append({
         "id": f"log_{uuid.uuid4().hex[:8]}",
@@ -952,7 +967,10 @@ def update_cookie_config(updates: Dict[str, Any], admin_email: str = "admin") ->
         "action": "UPDATE_COOKIE_BANNER_CONFIG",
         "resource_type": "SETTINGS",
         "resource_id": "cookie_config",
-        "details": f"Updated dynamic cookie consent widget (enabled={cfg.get('enabled')}).",
+        "details": (
+            f"Updated dynamic cookie consent widget "
+            f"(enabled={cfg.get('enabled')}, hide_pill_until_hover={cfg.get('hide_pill_until_hover')})."
+        ),
         "timestamp": _now(),
     })
     store.save_state()

@@ -545,6 +545,9 @@ class CookieConfigUpdate(BaseModel):
     accept_label: Optional[str] = None
     accept_all_label: Optional[str] = None
     privacy_url: Optional[str] = None
+    hide_pill_until_hover: Optional[bool] = None
+    pill_label: Optional[str] = None
+    corner_hover_zone_px: Optional[int] = None
 
 
 @router.get("/cookie-config")

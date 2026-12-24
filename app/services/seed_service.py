@@ -160,6 +160,9 @@ def _default_cookie_config() -> Dict[str, Any]:
         "accept_label": "Accept",
         "accept_all_label": "Accept All",
         "privacy_url": "/privacy-policy",
+        "hide_pill_until_hover": True,
+        "pill_label": "Cookies",
+        "corner_hover_zone_px": 120,
     }
 
 
