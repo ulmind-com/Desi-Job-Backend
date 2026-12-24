@@ -12,7 +12,9 @@
         "icon": "home",
         "action": "route",
         "badge_source": "",
-        "roles": ["all"]
+        "roles": [
+          "all"
+        ]
       },
       {
         "label": "Candidates",
@@ -20,7 +22,10 @@
         "icon": "users",
         "action": "route",
         "badge_source": "",
-        "roles": ["employer", "admin"]
+        "roles": [
+          "employer",
+          "admin"
+        ]
       },
       {
         "label": "My Jobs",
@@ -28,7 +33,9 @@
         "icon": "bookmark-check",
         "action": "route",
         "badge_source": "",
-        "roles": ["job_seeker"]
+        "roles": [
+          "job_seeker"
+        ]
       },
       {
         "label": "Jobs",
@@ -36,7 +43,9 @@
         "icon": "briefcase",
         "action": "route",
         "badge_source": "",
-        "roles": ["all"]
+        "roles": [
+          "all"
+        ]
       },
       {
         "label": "Messaging",
@@ -44,7 +53,9 @@
         "icon": "message-square",
         "action": "open_chat",
         "badge_source": "chat_unread",
-        "roles": ["all"]
+        "roles": [
+          "all"
+        ]
       },
       {
         "label": "Notifications",
@@ -52,7 +63,58 @@
         "icon": "bell",
         "action": "open_notifications",
         "badge_source": "notifications_unread",
-        "roles": ["all"]
+        "roles": [
+          "all"
+        ]
+      }
+    ],
+    "auth_profile_menu": [
+      {
+        "label": "My Dashboard",
+        "href": "/dashboard",
+        "icon": "layout-dashboard",
+        "action": "route",
+        "roles": [
+          "all"
+        ]
+      },
+      {
+        "label": "Find Candidates",
+        "href": "/dashboard?tab=candidates",
+        "icon": "users",
+        "action": "route",
+        "roles": [
+          "employer",
+          "admin"
+        ]
+      },
+      {
+        "label": "Live Chat & Messages",
+        "href": "#chat",
+        "icon": "message-circle",
+        "action": "open_chat",
+        "badge_source": "chat_unread",
+        "roles": [
+          "all"
+        ]
+      },
+      {
+        "label": "AI Resume Maker",
+        "href": "/resume-builder",
+        "icon": "file-text",
+        "action": "route",
+        "roles": [
+          "all"
+        ]
+      },
+      {
+        "label": "Sign Out",
+        "href": "#logout",
+        "icon": "log-out",
+        "action": "logout",
+        "roles": [
+          "all"
+        ]
       }
     ],
     "nav": [
@@ -519,11 +581,26 @@
     "max_width": "5xl",
     "copyright": "© 2026 HireADesi. All rights reserved.",
     "bottom_links": [
-      { "name": "About Us", "href": "/about" },
-      { "name": "Jobs by State", "href": "/locations" },
-      { "name": "For Employers", "href": "/employers" },
-      { "name": "Privacy Policy", "href": "/privacy-policy" },
-      { "name": "Terms & Conditions", "href": "/terms" }
+      {
+        "name": "About Us",
+        "href": "/about"
+      },
+      {
+        "name": "Jobs by State",
+        "href": "/locations"
+      },
+      {
+        "name": "For Employers",
+        "href": "/employers"
+      },
+      {
+        "name": "Privacy Policy",
+        "href": "/privacy-policy"
+      },
+      {
+        "name": "Terms & Conditions",
+        "href": "/terms"
+      }
     ],
     "columns": [
       {
