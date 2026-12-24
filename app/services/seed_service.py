@@ -208,6 +208,7 @@ def _default_monetization_config() -> Dict[str, Any]:
         "job_contact_free_visible": True,
         "job_view_quota_enabled": True,
         "job_free_limit": settings.JOB_VIEW_BATCH_LIMIT,
+        "category_free_preview_limit": 9,
         "job_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "job_cooldown_hours": settings.JOB_VIEW_COOLDOWN_HOURS,
         "candidate_contact_free_visible": False,

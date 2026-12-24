@@ -499,7 +499,10 @@
     "candidate_quota_banner_subtitle": "Phone numbers and emails stay hidden until unlocked. Unlock up to {total} candidates free ({unlocked} unlocked remain visible anytime), or unlock {total} more for ${price}.",
     "candidate_unlock_cta": "Unlock Next {total} Contacts (${price})",
     "candidate_locked_contact_badge": "Phone & email hidden — unlock to view",
-    "candidate_unlock_button_label": "Unlock Contact"
+    "candidate_unlock_button_label": "Unlock Contact",
+    "category_gate_title": "Showing first {limit} of {total} openings — Wait {hours}h or unlock more for ${price}",
+    "category_gate_subtitle": "You have reached the {limit}-job free preview limit. Wait {hours} hours or unlock more openings instantly to browse page 2+.",
+    "category_gate_cta": "Unlock More Jobs (${price})"
   },
   "resume_banner": {
     "eyebrow": "AI Photo Resume",
