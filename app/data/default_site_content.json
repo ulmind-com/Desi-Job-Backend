@@ -1457,16 +1457,17 @@
     ]
   },
   "auth_signup": {
-    "role_prompt_label": "How will you use Desi Jobs?",
-    "role_required_error": "Please select whether you are looking for a job (Job Seeker) or hiring (Employer) before continuing.",
+    "role_prompt_label": "Are you looking for a job, or hiring?",
+    "role_required_error": "Please tap whether you are looking for a job (I Want a Job) or hiring (I Am Hiring) first.",
     "require_explicit_role_selection": true,
+    "require_two_step_role_popup": true,
     "ask_role_popup_on_signup": true,
     "ask_role_popup_on_login": true,
     "restrict_login_by_selected_role": true,
-    "role_popup_signup_title": "How will you use Desi Jobs?",
-    "role_popup_signup_subtitle": "Select whether you are signing up as a Job Seeker or Hiring Employer before continuing.",
-    "role_popup_login_title": "Sign In as Job Seeker or Hiring",
-    "role_popup_login_subtitle": "Choose your account type before logging in with Email or Google.",
+    "role_popup_signup_title": "Are you looking for a job, or hiring?",
+    "role_popup_signup_subtitle": "Tap one option below to continue — nothing is selected by default.",
+    "role_popup_login_title": "Sign In: Looking for a Job or Hiring?",
+    "role_popup_login_subtitle": "Tap your account type below before logging in with Email or Google.",
     "role_mismatch_error_template": "This account is registered as {actual_role}, not {selected_role}. Please log in under {actual_role}.",
     "allow_job_seeker_post_job": false,
     "post_job_requires_employer_title": "Employer / Hiring Account Required to Post Jobs",
@@ -1475,15 +1476,15 @@
     "roles": [
       {
         "value": "job_seeker",
-        "title": "I'm a Job Seeker",
-        "subtitle": "Looking for jobs & want to apply",
-        "badge": "Candidate"
+        "title": "I Want a Job",
+        "subtitle": "Looking for work in stores, hotels, restaurants & more",
+        "badge": "Job Seeker"
       },
       {
         "value": "employer",
-        "title": "I'm Hiring (Employer)",
-        "subtitle": "Want to post jobs & hire talent",
-        "badge": "Recruiter"
+        "title": "I Am Hiring",
+        "subtitle": "Business owner posting jobs & hiring workers",
+        "badge": "Employer"
       }
     ]
   },
