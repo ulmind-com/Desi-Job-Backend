@@ -37,6 +37,27 @@ class JobDuplicateCheckRequest(BaseModel):
     description: Optional[str] = None
 
 
+_PHONE_PREVIEW_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]*)?\(?\d{3}\)?[-.\s]*\d{3}[-.\s]*\d{4}(?!\d)")
+_EMAIL_PREVIEW_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE)
+
+
+def _mask_preview_text(text: Optional[str], limit: int = 300) -> str:
+    clean = (text or "")[:limit]
+    clean = _PHONE_PREVIEW_RE.sub("[Unlock details to view phone]", clean)
+    clean = _EMAIL_PREVIEW_RE.sub("[Unlock details to view email]", clean)
+    return clean
+
+
+def _sanitize_job_preview_fields(j: dict, desc_limit: int = 300) -> dict:
+    return {
+        "description": _mask_preview_text(j.get("description"), desc_limit),
+        "contact_phone": mask_phone(j.get("contact_phone")) if j.get("contact_phone") else None,
+        "hiring_manager_phone": mask_phone(j.get("hiring_manager_phone")) if j.get("hiring_manager_phone") else None,
+        "contact_email": mask_email(j.get("contact_email")) if j.get("contact_email") else None,
+        "hiring_manager_email": mask_email(j.get("hiring_manager_email")) if j.get("hiring_manager_email") else None,
+    }
+
+
 @router.post("/check-duplicate")
 async def check_duplicate_job(req: JobDuplicateCheckRequest, user: dict = Depends(require_auth)):
     """AI-powered check to warn before a duplicate job is submitted."""
@@ -166,7 +187,7 @@ async def list_jobs(
     paged_items = [
         {
             **j,
-            "description": (j.get("description") or "")[:300],
+            **_sanitize_job_preview_fields(j, 300),
             "responsibilities": [],
             "requirements": [],
             "benefits": [],
@@ -257,7 +278,7 @@ async def list_jobs_seo_index(
             "company_logo": j.get("company_logo"),
             "category": j.get("category"),
             "category_id": j.get("category_id"),
-            "description": (j.get("description") or "")[:180],
+            **_sanitize_job_preview_fields(j, 180),
             "skills": list(j.get("skills") or [])[:6],
             "location": j.get("location"),
             "country": j.get("country", "USA"),

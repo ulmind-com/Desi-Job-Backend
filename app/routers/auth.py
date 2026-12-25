@@ -596,7 +596,7 @@ async def logout_session(
     req: LogoutRequest = LogoutRequest(),
     payload: Optional[dict] = Depends(get_optional_user_payload),
 ):
-    """Explicitly terminate current server-side session (e.g. user logout or 30m idle timeout)."""
+    """Explicitly terminate current server-side session and return dynamic post-logout refresh policy."""
     if payload and payload.get("sid"):
         sess = store.sessions.get(payload["sid"])
         if sess and sess.get("active"):
@@ -605,4 +605,11 @@ async def logout_session(
             sess["terminated_reason"] = req.reason or "user_logout"
             sess["terminated_by"] = "client"
             store.save_state()
-    return {"ok": True}
+    auth_cfg = await get_cms_section("auth_signup")
+    return {
+        "ok": True,
+        "auto_refresh_on_logout": bool(auth_cfg.get("auto_refresh_on_logout", True)),
+        "logout_redirect_path": str(auth_cfg.get("logout_redirect_path") or "").strip(),
+        "strip_protected_params_on_logout": bool(auth_cfg.get("strip_protected_params_on_logout", True)),
+        "protected_routes": auth_cfg.get("protected_routes_on_logout") or ["/dashboard", "/post-job"],
+    }
