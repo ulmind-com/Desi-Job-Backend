@@ -65,6 +65,8 @@ async def check_duplicate_job(req: JobDuplicateCheckRequest, user: dict = Depend
 
 @router.get("", response_model=JobListResponse)
 async def list_jobs(
+    request: Request,
+    response: Response,
     q: Optional[str] = None,
     category: Optional[str] = None,
     country: Optional[str] = None,
@@ -80,6 +82,17 @@ async def list_jobs(
     page: int = Query(1, ge=1),
     limit: int = Query(9, ge=1, le=50)
 ):
+    etag_seed = (
+        f"jobs:{store.catalog_version}:{len(store.jobs)}:{q or ''}:{category or ''}:"
+        f"{country or ''}:{state or ''}:{city or ''}:{work_mode or ''}:{employment_type or ''}:"
+        f"{salary_period or ''}:{min_salary or ''}:{experience_level or ''}:"
+        f"{posted_within or ''}:{early_applicant}:{page}:{limit}"
+    )
+    etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+
     resolved_state = resolve_us_state(state) if (state and state.lower() != "all") else None
     expanded_query = await expand_query(q) if (q and q.strip()) else None
 
@@ -187,11 +200,11 @@ async def list_jobs(
     paged_items = [
         {
             **j,
-            **_sanitize_job_preview_fields(j, 300),
+            **_sanitize_job_preview_fields(j, 220),
             "responsibilities": [],
             "requirements": [],
             "benefits": [],
-            "skills": list(j.get("skills") or [])[:8],
+            "skills": list(j.get("skills") or [])[:6],
         }
         for j in results[start_idx:start_idx + limit]
     ]
@@ -207,8 +220,14 @@ async def list_jobs(
 
 
 @router.get("/filters")
-async def get_jobs_filter_options():
+async def get_jobs_filter_options(request: Request, response: Response):
     """Return live dynamic filter facets derived from active approved jobs in the store."""
+    etag_seed = f"filters:{store.catalog_version}:{len(store.jobs)}"
+    etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+
     work_modes: set[str] = set()
     employment_types: set[str] = set()
     experience_levels: set[str] = set()
@@ -278,8 +297,8 @@ async def list_jobs_seo_index(
             "company_logo": j.get("company_logo"),
             "category": j.get("category"),
             "category_id": j.get("category_id"),
-            **_sanitize_job_preview_fields(j, 180),
-            "skills": list(j.get("skills") or [])[:6],
+            **_sanitize_job_preview_fields(j, 110),
+            "skills": list(j.get("skills") or [])[:4],
             "location": j.get("location"),
             "country": j.get("country", "USA"),
             "city": j.get("city"),
@@ -447,13 +466,18 @@ async def get_post_job_status(user: dict = Depends(require_auth)):
 
 
 @router.get("/{job_id}", response_model=JobOut)
-async def get_job_details(job_id: str):
+async def get_job_details(job_id: str, request: Request, response: Response):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job position not found")
+    etag_seed = f"job:{job_id}:{store.catalog_version}:{job.get('updated_at')}"
+    etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
     return {
         **job,
-        **_sanitize_job_preview_fields(job, 2000),
+        **_sanitize_job_preview_fields(job, 1500),
         "responsibilities": list(job.get("responsibilities") or []),
         "requirements": list(job.get("requirements") or []),
         "benefits": list(job.get("benefits") or []),

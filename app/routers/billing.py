@@ -7,7 +7,7 @@ from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.core.config import settings
@@ -90,8 +90,14 @@ def _require_stripe_secret() -> str:
 
 
 @router.get("/monetization-config")
-async def read_public_monetization_config():
-    return get_monetization_config()
+async def read_public_monetization_config(request: Request, response: Response):
+    cfg = get_monetization_config()
+    etag_seed = f"moncfg:{cfg.get('updated_at')}:{cfg.get('job_free_limit')}:{cfg.get('job_free_refill_limit')}:{cfg.get('chat_free_partner_limit')}"
+    etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
+    return cfg
 
 
 @router.get("/quota")

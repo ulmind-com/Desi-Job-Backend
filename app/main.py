@@ -61,7 +61,7 @@ app = FastAPI(
 )
 
 # GZip compression (~80% egress bandwidth savings on JSON & HTML responses)
-app.add_middleware(GZipMiddleware, minimum_size=500, compresslevel=6)
+app.add_middleware(GZipMiddleware, minimum_size=250, compresslevel=6)
 
 # CORS
 app.add_middleware(
@@ -132,12 +132,16 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
         elif path == "/api/v1/analytics/cookie-config":
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
+        elif path == "/api/v1/billing/monetization-config":
+            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
         elif path == "/api/v1/security/policy":
-            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300, stale-while-revalidate=600"
+            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
         elif path == "/api/v1/jobs/seo-index":
+            response.headers["Cache-Control"] = "public, max-age=600, s-maxage=3600, stale-while-revalidate=7200"
+        elif path == "/api/v1/jobs/filters":
             response.headers["Cache-Control"] = "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
         elif path.startswith("/api/v1/jobs") and not path.startswith("/api/v1/jobs/my"):
-            response.headers["Cache-Control"] = "public, max-age=120, s-maxage=600, stale-while-revalidate=1800"
+            response.headers["Cache-Control"] = "public, max-age=180, s-maxage=900, stale-while-revalidate=3600"
 
     # Record direct API/bot/scraper/probe traffic (skip Edge SSR, benign public reads, and admin polling)
     is_benign_public_read = method == "GET" and response.status_code in (200, 304) and (
@@ -145,6 +149,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             "/api/v1/content",
             "/api/v1/locations",
             "/api/v1/analytics/cookie-config",
+            "/api/v1/billing/monetization-config",
             "/api/v1/categories",
             "/api/v1/security/policy",
         ))
