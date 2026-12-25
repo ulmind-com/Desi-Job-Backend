@@ -211,6 +211,8 @@ def _default_monetization_config() -> Dict[str, Any]:
         "category_free_preview_limit": 9,
         "job_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "job_cooldown_hours": settings.JOB_VIEW_COOLDOWN_HOURS,
+        "job_free_refill_limit": settings.JOB_FREE_REFILL_LIMIT,
+        "job_max_free_lifetime": settings.JOB_MAX_FREE_LIFETIME,
         "candidate_contact_free_visible": False,
         "candidate_free_contact_limit": 10,
         "candidate_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),

@@ -1487,6 +1487,8 @@ class MonetizationConfigUpdateRequest(BaseModel):
     category_free_preview_limit: Optional[int] = None
     job_unlock_price_usd: Optional[float] = None
     job_cooldown_hours: Optional[int] = None
+    job_free_refill_limit: Optional[int] = None
+    job_max_free_lifetime: Optional[int] = None
     candidate_contact_free_visible: Optional[bool] = None
     candidate_free_contact_limit: Optional[int] = None
     candidate_unlock_price_usd: Optional[float] = None

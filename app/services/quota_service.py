@@ -16,7 +16,9 @@ def get_monetization_config() -> Dict[str, Any]:
         "job_free_limit": max(1, int(merged.get("job_free_limit") or base["job_free_limit"])),
         "category_free_preview_limit": max(1, int(merged.get("category_free_preview_limit") or base.get("category_free_preview_limit", 9))),
         "job_unlock_price_usd": max(0.5, float(merged.get("job_unlock_price_usd") or base["job_unlock_price_usd"])),
-        "job_cooldown_hours": max(1, int(merged.get("job_cooldown_hours") or base["job_cooldown_hours"])),
+        "job_cooldown_hours": max(0, int(merged.get("job_cooldown_hours") if merged.get("job_cooldown_hours") is not None else base["job_cooldown_hours"])),
+        "job_free_refill_limit": max(-1, int(merged.get("job_free_refill_limit") if merged.get("job_free_refill_limit") is not None else base.get("job_free_refill_limit", 1))),
+        "job_max_free_lifetime": max(0, int(merged.get("job_max_free_lifetime") if merged.get("job_max_free_lifetime") is not None else base.get("job_max_free_lifetime", 0))),
         "candidate_contact_free_visible": bool(merged.get("candidate_contact_free_visible", False)),
         "candidate_free_contact_limit": max(1, int(merged.get("candidate_free_contact_limit") or base["candidate_free_contact_limit"])),
         "candidate_unlock_price_usd": max(0.5, float(merged.get("candidate_unlock_price_usd") or base["candidate_unlock_price_usd"])),
@@ -36,6 +38,8 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "category_free_preview_limit",
         "job_unlock_price_usd",
         "job_cooldown_hours",
+        "job_free_refill_limit",
+        "job_max_free_lifetime",
         "candidate_contact_free_visible",
         "candidate_free_contact_limit",
         "candidate_unlock_price_usd",
@@ -103,6 +107,7 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
             "unlocked_job_ids": [],
             "credits_remaining": batch_limit,
             "max_unlocked_page": 1,
+            "free_refills_used": 0,
             "cooldown_until": None,
             "total_paid_unlocks": 0,
             "stripe_sessions": {},
@@ -114,6 +119,8 @@ def ensure_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
             q["credits_remaining"] = batch_limit
         if q.get("max_unlocked_page") is None:
             q["max_unlocked_page"] = 1
+        if q.get("free_refills_used") is None:
+            q["free_refills_used"] = 0
         q.setdefault("cooldown_until", None)
         q.setdefault("total_paid_unlocks", 0)
         if not isinstance(q.get("stripe_sessions"), dict):
@@ -214,15 +221,80 @@ def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_
     return False, False, get_candidate_quota_status(employer_id)
 
 
+def _compute_free_allowance_state(q: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
+    """Compute lifetime free refills and cumulative free job view allowance cleanly."""
+    batch_size = max(1, int(cfg.get("job_free_limit", 9)))
+    max_refills = int(cfg.get("job_free_refill_limit", 1))
+    cooldown_hours = max(0, int(cfg.get("job_cooldown_hours", 24)))
+    paid_unlocks = max(0, int(q.get("total_paid_unlocks", 0)))
+    unlocked_count = len(q.get("unlocked_job_ids") or [])
+    free_jobs_used = max(0, unlocked_count - (paid_unlocks * batch_size))
+    stored_refills = max(0, int(q.get("free_refills_used", 0)))
+    implied_page_refills = max(0, int(q.get("max_unlocked_page", 1)) - 1 - paid_unlocks)
+    implied_job_refills = (
+        max(0, (free_jobs_used - 1) // batch_size) if free_jobs_used > batch_size else 0
+    )
+    refills_used = max(stored_refills, implied_page_refills, implied_job_refills)
+
+    explicit_max_lifetime = max(0, int(cfg.get("job_max_free_lifetime", 0)))
+    if max_refills < 0:
+        effective_max_free_jobs = explicit_max_lifetime
+    else:
+        computed_cap = batch_size * (1 + max_refills)
+        effective_max_free_jobs = (
+            min(computed_cap, explicit_max_lifetime) if explicit_max_lifetime > 0 else computed_cap
+        )
+
+    refills_exhausted = max_refills >= 0 and refills_used >= max_refills
+    lifetime_jobs_exhausted = (
+        effective_max_free_jobs > 0 and free_jobs_used >= effective_max_free_jobs
+    )
+    no_cooldown_reset = cooldown_hours <= 0
+    can_wait_for_free_refill = not (
+        refills_exhausted or lifetime_jobs_exhausted or no_cooldown_reset
+    )
+    if not can_wait_for_free_refill:
+        free_refills_remaining = 0
+    elif max_refills < 0:
+        free_refills_remaining = -1
+    else:
+        free_refills_remaining = max(0, max_refills - refills_used)
+
+    return {
+        "batch_size": batch_size,
+        "max_refills": max_refills,
+        "cooldown_hours": cooldown_hours,
+        "free_jobs_used": free_jobs_used,
+        "refills_used": refills_used,
+        "effective_max_free_jobs": effective_max_free_jobs,
+        "can_wait_for_free_refill": can_wait_for_free_refill,
+        "free_refills_remaining": free_refills_remaining,
+    }
+
+
 def _refresh_cooldown_if_expired(q: Dict[str, Any], now: Optional[datetime] = None) -> bool:
-    """Reset credits to full batch size and unlock +1 search page once cooldown expires."""
+    """Reset credits and unlock +1 page once cooldown expires ONLY while free refills remain."""
     now = now or datetime.now(timezone.utc)
     cfg = get_monetization_config()
+    state = _compute_free_allowance_state(q, cfg)
+    if not state["can_wait_for_free_refill"]:
+        if q.get("cooldown_until"):
+            q["cooldown_until"] = None
+            return True
+        return False
+
     cooldown_dt = _parse_iso(q.get("cooldown_until"))
     if cooldown_dt is not None and now >= cooldown_dt:
-        if int(q.get("credits_remaining", 0)) <= 0:
-            q["credits_remaining"] = cfg["job_free_limit"]
+        allowed_credits = state["batch_size"]
+        if state["effective_max_free_jobs"] > 0:
+            allowed_credits = min(
+                allowed_credits,
+                max(0, state["effective_max_free_jobs"] - state["free_jobs_used"]),
+            )
+        if int(q.get("credits_remaining", 0)) <= 0 and allowed_credits > 0:
+            q["credits_remaining"] = allowed_credits
         q["max_unlocked_page"] = int(q.get("max_unlocked_page", 1)) + 1
+        q["free_refills_used"] = state["refills_used"] + 1
         q["cooldown_until"] = None
         return True
     return False
@@ -235,9 +307,10 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
     if _refresh_cooldown_if_expired(q, now):
         store.save_state(immediate=False, scope="core")
 
+    state = _compute_free_allowance_state(q, cfg)
     cooldown_dt = _parse_iso(q.get("cooldown_until"))
     seconds_remaining = 0
-    if cooldown_dt is not None and cooldown_dt > now:
+    if cooldown_dt is not None and cooldown_dt > now and state["can_wait_for_free_refill"]:
         seconds_remaining = max(0, int((cooldown_dt - now).total_seconds()))
 
     credits_remaining = max(0, int(q.get("credits_remaining", 0)))
@@ -246,7 +319,8 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         credits_remaining = batch_size
         q["credits_remaining"] = batch_size
     credits_used = max(0, batch_size - credits_remaining)
-    is_locked = cfg["job_view_quota_enabled"] and seconds_remaining > 0 and credits_remaining <= 0
+    is_locked = cfg["job_view_quota_enabled"] and credits_remaining <= 0
+    free_limit_exhausted = not state["can_wait_for_free_refill"]
 
     return {
         "credits_remaining": credits_remaining,
@@ -259,7 +333,15 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         "cooldown_until": q.get("cooldown_until"),
         "seconds_remaining": seconds_remaining,
         "is_locked": is_locked,
-        "page_locked": cfg["job_view_quota_enabled"] and seconds_remaining > 0,
+        "page_locked": cfg["job_view_quota_enabled"] and (seconds_remaining > 0 or free_limit_exhausted),
+        "free_refill_limit": cfg["job_free_refill_limit"],
+        "free_refills_used": state["refills_used"],
+        "free_refills_remaining": state["free_refills_remaining"],
+        "max_free_jobs_lifetime": state["effective_max_free_jobs"],
+        "free_jobs_used": state["free_jobs_used"],
+        "cooldown_hours": cfg["job_cooldown_hours"],
+        "can_wait_for_free_refill": state["can_wait_for_free_refill"],
+        "free_limit_exhausted": free_limit_exhausted,
         "unlock_price_usd": cfg["job_unlock_price_usd"],
         "job_contact_free_visible": cfg["job_contact_free_visible"],
         "candidate_contact_free_visible": cfg["candidate_contact_free_visible"],
@@ -272,6 +354,11 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
     cfg = get_monetization_config()
     user = store.users.get(user_id)
     if not user:
+        max_refills = int(cfg.get("job_free_refill_limit", 1))
+        explicit_max = max(0, int(cfg.get("job_max_free_lifetime", 0)))
+        computed_cap = cfg["job_free_limit"] * (1 + max_refills) if max_refills >= 0 else explicit_max
+        effective_max = min(computed_cap, explicit_max) if (max_refills >= 0 and explicit_max > 0) else computed_cap
+        can_wait = (cfg["job_cooldown_hours"] > 0) and (max_refills != 0)
         return {
             "credits_remaining": cfg["job_free_limit"],
             "credits_used": 0,
@@ -284,6 +371,14 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
             "seconds_remaining": 0,
             "is_locked": False,
             "page_locked": False,
+            "free_refill_limit": cfg["job_free_refill_limit"],
+            "free_refills_used": 0,
+            "free_refills_remaining": max_refills if can_wait else 0,
+            "max_free_jobs_lifetime": effective_max,
+            "free_jobs_used": 0,
+            "cooldown_hours": cfg["job_cooldown_hours"],
+            "can_wait_for_free_refill": can_wait,
+            "free_limit_exhausted": not can_wait,
             "unlock_price_usd": cfg["job_unlock_price_usd"],
             "job_contact_free_visible": cfg["job_contact_free_visible"],
             "candidate_contact_free_visible": cfg["candidate_contact_free_visible"],
@@ -325,19 +420,29 @@ def access_job_for_user(
         q["unlocked_job_ids"].append(job_id)
         credits -= 1
         q["credits_remaining"] = credits
-        if credits == 0 and not q.get("cooldown_until"):
-            q["cooldown_until"] = (
-                now + timedelta(hours=cfg["job_cooldown_hours"])
-            ).isoformat()
+        state = _compute_free_allowance_state(q, cfg)
+        if credits == 0:
+            if state["can_wait_for_free_refill"]:
+                if not q.get("cooldown_until"):
+                    q["cooldown_until"] = (
+                        now + timedelta(hours=cfg["job_cooldown_hours"])
+                    ).isoformat()
+            else:
+                q["cooldown_until"] = None
 
         job["views_count"] = int(job.get("views_count", 0)) + 1
         store.save_state(immediate=False, scope="core")
         return True, False, build_quota_payload(user)
 
-    if not q.get("cooldown_until"):
-        q["cooldown_until"] = (
-            now + timedelta(hours=cfg["job_cooldown_hours"])
-        ).isoformat()
+    state = _compute_free_allowance_state(q, cfg)
+    if state["can_wait_for_free_refill"]:
+        if not q.get("cooldown_until"):
+            q["cooldown_until"] = (
+                now + timedelta(hours=cfg["job_cooldown_hours"])
+            ).isoformat()
+            changed = True
+    elif q.get("cooldown_until"):
+        q["cooldown_until"] = None
         changed = True
 
     if changed:
@@ -363,10 +468,15 @@ def check_or_unlock_page(user_id: str, page: int, user_role: str = "job_seeker")
             store.save_state(immediate=False, scope="core")
         return True, build_quota_payload(user)
 
-    if not q.get("cooldown_until"):
-        q["cooldown_until"] = (
-            now + timedelta(hours=cfg["job_cooldown_hours"])
-        ).isoformat()
+    state = _compute_free_allowance_state(q, cfg)
+    if state["can_wait_for_free_refill"]:
+        if not q.get("cooldown_until"):
+            q["cooldown_until"] = (
+                now + timedelta(hours=cfg["job_cooldown_hours"])
+            ).isoformat()
+            changed = True
+    elif q.get("cooldown_until"):
+        q["cooldown_until"] = None
         changed = True
 
     if changed:

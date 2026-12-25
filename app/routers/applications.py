@@ -45,11 +45,15 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
         limit_n = mon_cfg["job_free_limit"]
         hours_n = mon_cfg["job_cooldown_hours"]
         price_n = mon_cfg["job_unlock_price_usd"]
+        if quota.get("free_limit_exhausted"):
+            err_msg = f"Your lifetime free job view limit has been reached. Unlock {limit_n} more jobs for ${price_n}."
+        else:
+            err_msg = f"You have used all {limit_n} job views for this period. Wait {hours_n} hours or unlock {limit_n} more jobs for ${price_n}."
         raise HTTPException(
             status_code=402,
             detail={
                 "code": "QUOTA_EXCEEDED",
-                "message": f"You have used all {limit_n} job views for this period. Wait {hours_n} hours or unlock {limit_n} more jobs for ${price_n}.",
+                "message": err_msg,
                 "quota": quota,
             },
         )
