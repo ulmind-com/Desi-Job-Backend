@@ -53,6 +53,17 @@ class RegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    role: Optional[str] = None
+
+    @field_validator("role")
+    @classmethod
+    def check_login_role(cls, value: Optional[str]) -> Optional[str]:
+        if value is None or not str(value).strip():
+            return None
+        clean = str(value).strip()
+        if clean not in ("job_seeker", "employer", "admin", "super_admin"):
+            raise ValueError("Invalid login role selection.")
+        return clean
 
 class FirebaseVerifyRequest(BaseModel):
     id_token: str

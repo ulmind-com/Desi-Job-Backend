@@ -132,6 +132,55 @@ async def register(req: RegisterRequest, request: Request):
         "user": _user_auth_payload(new_user),
     }
 
+def _role_display_label(auth_cfg: dict, role_val: str) -> str:
+    for item in (auth_cfg.get("roles") or []):
+        if isinstance(item, dict) and item.get("value") == role_val and item.get("title"):
+            return str(item["title"])
+    if role_val == "employer":
+        return "Hiring (Employer)"
+    if role_val == "job_seeker":
+        return "Job Seeker"
+    return role_val
+
+
+def _validate_login_role_restriction(auth_cfg: dict, user: dict, selected_role: Optional[str]) -> None:
+    """Enforce CMS-configured login role selection & mismatch restriction for non-admin accounts."""
+    actual_role = (user.get("role") or "job_seeker").strip()
+    if actual_role in ("admin", "super_admin"):
+        return
+    if not bool(auth_cfg.get("restrict_login_by_selected_role", True)):
+        return
+
+    clean_selected = (selected_role or "").strip()
+    if clean_selected not in ("job_seeker", "employer"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "ROLE_REQUIRED",
+                "message": auth_cfg.get("role_required_error")
+                or "Please select whether you are logging in as a Job Seeker or Hiring Employer.",
+            },
+        )
+
+    if clean_selected != actual_role:
+        actual_lbl = _role_display_label(auth_cfg, actual_role)
+        selected_lbl = _role_display_label(auth_cfg, clean_selected)
+        tpl = str(
+            auth_cfg.get("role_mismatch_error_template")
+            or "This account is registered as {actual_role}, not {selected_role}. Please log in under {actual_role}."
+        )
+        msg = tpl.replace("{actual_role}", actual_lbl).replace("{selected_role}", selected_lbl)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "ROLE_MISMATCH",
+                "actual_role": actual_role,
+                "selected_role": clean_selected,
+                "message": msg,
+            },
+        )
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(req: LoginRequest, request: Request):
     user = None
@@ -153,6 +202,9 @@ async def login(req: LoginRequest, request: Request):
             detail="Your account is suspended. Please contact administrator."
         )
 
+    auth_cfg = await get_cms_section("auth_signup")
+    _validate_login_role_restriction(auth_cfg, user, req.role)
+
     sid = create_user_session(user, request=request)
     token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
     return {
@@ -171,13 +223,15 @@ def _profile_completion_payload(
     role: str,
     is_new_user: bool,
     message: str,
+    require_phone: bool = True,
 ) -> dict:
     missing_fields = []
     if role not in ("job_seeker", "employer"):
         missing_fields.append("role")
     if not is_valid_full_name(suggested_name):
         missing_fields.append("name")
-    missing_fields.append("phone")
+    if require_phone:
+        missing_fields.append("phone")
     if is_new_user and not is_valid_location(suggested_location):
         missing_fields.append("location")
     if is_new_user and role == "job_seeker" and not is_valid_location(suggested_preferred_location):
@@ -252,9 +306,9 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                     suggested_location=suggested_location,
                     suggested_preferred_location=normalize_location(req.preferred_location or user.get("preferred_location") or ""),
                     avatar_url=user.get("avatar_url") or fallback_avatar,
-                    role=user.get("role") or explicit_role or "",
+                    role=explicit_role or ("" if auth_cfg.get("ask_role_popup_on_login", True) else user.get("role") or ""),
                     is_new_user=False,
-                    message="Full Name and Phone Number are required to continue.",
+                    message="Select your account role and complete your Name and Phone Number to continue.",
                 )
 
             candidate_name = req.name if req.name is not None else (
@@ -266,6 +320,8 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             except ValueError as exc:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
+            _validate_login_role_restriction(auth_cfg, user, explicit_role)
+
             user["name"] = validated_name
             user["phone"] = validated_phone
             if req.location is not None and is_valid_location(req.location):
@@ -276,6 +332,26 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                 user["avatar_url"] = fallback_avatar
             user["updated_at"] = now
             store.save_state()
+        else:
+            actual_role = (user.get("role") or "job_seeker").strip()
+            if (
+                actual_role not in ("admin", "super_admin")
+                and not explicit_role
+                and bool(auth_cfg.get("ask_role_popup_on_login", True))
+            ):
+                return _profile_completion_payload(
+                    email=email,
+                    suggested_name=str(user.get("name") or ""),
+                    suggested_location=str(user.get("location") or ""),
+                    suggested_preferred_location=str(user.get("preferred_location") or ""),
+                    avatar_url=user.get("avatar_url") or fallback_avatar,
+                    role="",
+                    is_new_user=False,
+                    require_phone=False,
+                    message=auth_cfg.get("role_popup_login_subtitle")
+                    or "Select whether you are logging in as a Job Seeker or Hiring Employer.",
+                )
+            _validate_login_role_restriction(auth_cfg, user, explicit_role)
     else:
         missing_role = require_explicit_role and not explicit_role
         preview_role = explicit_role or ("" if require_explicit_role else "job_seeker")
