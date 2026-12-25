@@ -451,7 +451,14 @@ async def get_job_details(job_id: str):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job position not found")
-    return job
+    return {
+        **job,
+        **_sanitize_job_preview_fields(job, 2000),
+        "responsibilities": list(job.get("responsibilities") or []),
+        "requirements": list(job.get("requirements") or []),
+        "benefits": list(job.get("benefits") or []),
+        "skills": list(job.get("skills") or []),
+    }
 
 
 @router.post("/{job_id}/access")
