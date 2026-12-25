@@ -165,7 +165,12 @@ async def search_candidates_for_employer(
 
     matched_items = []
     for u in store.users.values():
-        if u.get("role") != "job_seeker" or not u.get("is_active", True):
+        if not u.get("is_active", True):
+            continue
+        is_candidate = u.get("role") == "job_seeker" or (
+            u.get("open_to_work", False) is True and "job_seeker" in (u.get("roles") or [])
+        )
+        if not is_candidate:
             continue
 
         u_loc = u.get("location") or ""
@@ -263,7 +268,14 @@ async def unlock_candidate_contact(
             detail="Only Employers / Recruiters can unlock candidate contacts.",
         )
     cand = store.users.get(candidate_id)
-    if not cand or cand.get("role") != "job_seeker":
+    is_cand = bool(
+        cand
+        and (
+            cand.get("role") == "job_seeker"
+            or (cand.get("open_to_work", False) is True and "job_seeker" in (cand.get("roles") or []))
+        )
+    )
+    if not is_cand:
         raise HTTPException(status_code=404, detail="Candidate not found")
 
     caller_id = str(payload.get("sub") or "")

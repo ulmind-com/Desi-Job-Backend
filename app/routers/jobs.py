@@ -512,7 +512,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
         )
 
     auth_cfg = await get_cms_section("auth_signup")
-    allow_job_seeker = bool(auth_cfg.get("allow_job_seeker_post_job", False))
+    allow_job_seeker = bool(auth_cfg.get("allow_job_seeker_post_job", True))
     user_role = (user_data.get("role") or user.get("role") or "").strip()
     if user_role not in ("employer", "admin", "super_admin") and not allow_job_seeker:
         raise HTTPException(
@@ -520,6 +520,13 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
             detail=auth_cfg.get("post_job_requires_employer_subtitle")
             or "Only Employer / Hiring accounts can publish job openings. Please register or switch to an Employer account.",
         )
+
+    # Record dual-role capability cleanly when a job seeker publishes an opening
+    if user_role == "job_seeker":
+        roles_list = list(user_data.get("roles") or ["job_seeker"])
+        if "employer" not in roles_list:
+            roles_list.append("employer")
+        user_data["roles"] = roles_list
 
     post_job_policy = await get_cms_section("post_job")
     cooldown = _compute_post_cooldown_status(user_id, user_role, post_job_policy)

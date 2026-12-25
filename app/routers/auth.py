@@ -49,13 +49,18 @@ def _split_names(full_name: Optional[str], first_name: Optional[str] = None, las
 
 def _user_auth_payload(user: dict) -> dict:
     full, fn, ln = _split_names(user.get("name"), user.get("first_name"), user.get("last_name"))
+    active_role = user.get("role") or "job_seeker"
+    raw_roles = list(user.get("roles") or [])
+    if active_role not in raw_roles:
+        raw_roles.append(active_role)
     return {
         "id": user["id"],
         "name": full,
         "first_name": fn,
         "last_name": ln,
         "email": user["email"],
-        "role": user["role"],
+        "role": active_role,
+        "roles": raw_roles,
         "avatar_url": user.get("avatar_url"),
         "banner_url": user.get("banner_url"),
         "pronouns": user.get("pronouns"),
@@ -108,6 +113,7 @@ async def register(req: RegisterRequest, request: Request):
         "phone": req.phone,
         "hashed_password": get_password_hash(req.password),
         "role": resolved_role,
+        "roles": [resolved_role],
         "avatar_url": None,
         "location": req.location,
         "preferred_location": preferred_location,
@@ -143,16 +149,20 @@ def _role_display_label(auth_cfg: dict, role_val: str) -> str:
     return role_val
 
 
-def _validate_login_role_restriction(auth_cfg: dict, user: dict, selected_role: Optional[str]) -> None:
-    """Enforce CMS-configured login role selection & mismatch restriction for non-admin accounts."""
+def _apply_or_validate_login_role(auth_cfg: dict, user: dict, selected_role: Optional[str]) -> None:
+    """Enforce role selection popup on login; allow seamless dual-role activation or optional strict mismatch."""
     actual_role = (user.get("role") or "job_seeker").strip()
     if actual_role in ("admin", "super_admin"):
         return
-    if not bool(auth_cfg.get("restrict_login_by_selected_role", True)):
-        return
+
+    restrict_strictly = bool(auth_cfg.get("restrict_login_by_selected_role", False))
+    ask_popup = bool(auth_cfg.get("ask_role_popup_on_login", True))
+    allow_dual_switch = bool(auth_cfg.get("allow_dual_role_switch_on_login", True)) or bool(
+        auth_cfg.get("allow_dual_role_mode", True)
+    )
 
     clean_selected = (selected_role or "").strip()
-    if clean_selected not in ("job_seeker", "employer"):
+    if (restrict_strictly or ask_popup) and clean_selected not in ("job_seeker", "employer"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={
@@ -162,23 +172,35 @@ def _validate_login_role_restriction(auth_cfg: dict, user: dict, selected_role: 
             },
         )
 
-    if clean_selected != actual_role:
-        actual_lbl = _role_display_label(auth_cfg, actual_role)
-        selected_lbl = _role_display_label(auth_cfg, clean_selected)
-        tpl = str(
-            auth_cfg.get("role_mismatch_error_template")
-            or "This account is registered as {actual_role}, not {selected_role}. Please log in under {actual_role}."
-        )
-        msg = tpl.replace("{actual_role}", actual_lbl).replace("{selected_role}", selected_lbl)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail={
-                "code": "ROLE_MISMATCH",
-                "actual_role": actual_role,
-                "selected_role": clean_selected,
-                "message": msg,
-            },
-        )
+    if clean_selected in ("job_seeker", "employer") and clean_selected != actual_role:
+        if restrict_strictly and not allow_dual_switch:
+            actual_lbl = _role_display_label(auth_cfg, actual_role)
+            selected_lbl = _role_display_label(auth_cfg, clean_selected)
+            tpl = str(
+                auth_cfg.get("role_mismatch_error_template")
+                or "This account is registered as {actual_role}, not {selected_role}. Please log in under {actual_role}."
+            )
+            msg = tpl.replace("{actual_role}", actual_lbl).replace("{selected_role}", selected_lbl)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "code": "ROLE_MISMATCH",
+                    "actual_role": actual_role,
+                    "selected_role": clean_selected,
+                    "message": msg,
+                },
+            )
+        if allow_dual_switch:
+            roles_list = list(user.get("roles") or [actual_role])
+            for r in (actual_role, clean_selected):
+                if r not in roles_list:
+                    roles_list.append(r)
+            user["roles"] = roles_list
+            user["role"] = clean_selected
+            if not (user.get("headline") or "").strip() or user.get("headline") in ("Job Seeker", "Hiring Manager"):
+                user["headline"] = "Hiring Manager" if clean_selected == "employer" else "Job Seeker"
+            user["updated_at"] = datetime.now(timezone.utc)
+            store.save_state(immediate=False, scope="core")
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -203,7 +225,7 @@ async def login(req: LoginRequest, request: Request):
         )
 
     auth_cfg = await get_cms_section("auth_signup")
-    _validate_login_role_restriction(auth_cfg, user, req.role)
+    _apply_or_validate_login_role(auth_cfg, user, req.role)
 
     sid = create_user_session(user, request=request)
     token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
@@ -320,7 +342,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             except ValueError as exc:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
-            _validate_login_role_restriction(auth_cfg, user, explicit_role)
+            _apply_or_validate_login_role(auth_cfg, user, explicit_role)
 
             user["name"] = validated_name
             user["phone"] = validated_phone
@@ -351,7 +373,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                     message=auth_cfg.get("role_popup_login_subtitle")
                     or "Select whether you are logging in as a Job Seeker or Hiring Employer.",
                 )
-            _validate_login_role_restriction(auth_cfg, user, explicit_role)
+            _apply_or_validate_login_role(auth_cfg, user, explicit_role)
     else:
         missing_role = require_explicit_role and not explicit_role
         preview_role = explicit_role or ("" if require_explicit_role else "job_seeker")
@@ -406,6 +428,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "phone": validated_phone,
             "hashed_password": "",
             "role": resolved_role,
+            "roles": [resolved_role],
             "avatar_url": fallback_avatar,
             "location": validated_location,
             "preferred_location": validated_preferred_location,
@@ -458,6 +481,11 @@ async def switch_account_role(
         raise HTTPException(status_code=403, detail="Admin role cannot be switched via this endpoint")
 
     old_role = user.get("role") or "job_seeker"
+    roles_list = list(user.get("roles") or [old_role])
+    for r in (old_role, req.role):
+        if r not in roles_list:
+            roles_list.append(r)
+    user["roles"] = roles_list
     user["role"] = req.role
     if not (user.get("headline") or "").strip() or user.get("headline") in ("Job Seeker", "Hiring Manager"):
         user["headline"] = "Hiring Manager" if req.role == "employer" else "Job Seeker"
