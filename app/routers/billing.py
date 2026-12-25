@@ -15,6 +15,7 @@ from app.core.security import require_auth
 from app.services.quota_service import (
     check_or_unlock_page,
     get_candidate_quota_status,
+    get_chat_quota_status,
     get_monetization_config,
     get_quota_status,
     grant_paid_batch,
@@ -38,7 +39,7 @@ ALLOWED_ORIGINS = {
 class CreateCheckoutRequest(BaseModel):
     return_path: str = "/jobs"
     pending_job_id: Optional[str] = None
-    unlock_type: str = "job"  # "job" or "candidate"
+    unlock_type: str = "job"  # "job", "candidate", or "chat"
 
 
 class VerifySessionRequest(BaseModel):
@@ -99,6 +100,7 @@ async def read_quota(user: dict = Depends(require_auth)):
     return {
         **get_quota_status(user_id),
         "candidate_quota": get_candidate_quota_status(user_id),
+        "chat_quota": get_chat_quota_status(user_id),
     }
 
 
@@ -135,24 +137,43 @@ async def create_checkout_session(
     cancel_url = f"{base_url}{safe_path}{sep}stripe_checkout=cancelled"
 
     mon_cfg = get_monetization_config()
-    u_type = "candidate" if req.unlock_type == "candidate" else "job"
+    u_type = req.unlock_type if req.unlock_type in ("candidate", "chat") else "job"
+    if u_type == "chat" and not mon_cfg.get("chat_paid_unlock_enabled", True):
+        raise HTTPException(
+            status_code=403,
+            detail="Paid chat expansion is currently disabled by Administrator policy.",
+        )
     batch_size = (
-        mon_cfg["candidate_free_contact_limit"] if u_type == "candidate" else mon_cfg["job_free_limit"]
+        mon_cfg["candidate_free_contact_limit"]
+        if u_type == "candidate"
+        else mon_cfg["chat_free_partner_limit"]
+        if u_type == "chat"
+        else mon_cfg["job_free_limit"]
     )
     price_cents = int(
         round(
-            (mon_cfg["candidate_unlock_price_usd"] if u_type == "candidate" else mon_cfg["job_unlock_price_usd"])
+            (
+                mon_cfg["candidate_unlock_price_usd"]
+                if u_type == "candidate"
+                else mon_cfg["chat_unlock_price_usd"]
+                if u_type == "chat"
+                else mon_cfg["job_unlock_price_usd"]
+            )
             * 100
         )
     )
     product_title = (
         f"Desi Jobs — Unlock Next {batch_size} Candidate Contacts"
         if u_type == "candidate"
+        else f"Desi Jobs — Unlock Next {batch_size} Chat Partners"
+        if u_type == "chat"
         else f"Desi Jobs — Unlock Next {batch_size} Job Details"
     )
     product_desc = (
         f"Unlock Phone & Email contacts for {batch_size} more Job Seekers on HireADesi."
         if u_type == "candidate"
+        else f"Start live chats with {batch_size} additional employers or candidates on HireADesi."
+        if u_type == "chat"
         else f"Instant access to view full job details and apply to {batch_size} more jobs on HireADesi. Previously viewed jobs stay unlocked forever."
     )
 
@@ -235,11 +256,17 @@ async def verify_checkout_session(
     if session.get("payment_status") != "paid" or session.get("status") != "complete":
         raise HTTPException(status_code=402, detail="Payment has not been completed yet")
 
-    u_type = "candidate" if metadata.get("unlock_type") == "candidate" else "job"
+    u_type = metadata.get("unlock_type") if metadata.get("unlock_type") in ("candidate", "chat") else "job"
     mon_cfg = get_monetization_config()
     expected_cents = int(
         round(
-            (mon_cfg["candidate_unlock_price_usd"] if u_type == "candidate" else mon_cfg["job_unlock_price_usd"])
+            (
+                mon_cfg["candidate_unlock_price_usd"]
+                if u_type == "candidate"
+                else mon_cfg["chat_unlock_price_usd"]
+                if u_type == "chat"
+                else mon_cfg["job_unlock_price_usd"]
+            )
             * 100
         )
     )
@@ -295,7 +322,7 @@ async def stripe_webhook(request: Request):
             session_id = session.get("id") or ""
             metadata = session.get("metadata") or {}
             user_id = metadata.get("user_id") or ""
-            u_type = "candidate" if metadata.get("unlock_type") == "candidate" else "job"
+            u_type = metadata.get("unlock_type") if metadata.get("unlock_type") in ("candidate", "chat") else "job"
             amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)
             if session_id and user_id:
                 grant_paid_batch(user_id, session_id, amount_total, unlock_type=u_type)

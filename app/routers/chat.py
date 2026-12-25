@@ -9,7 +9,12 @@ from pydantic import BaseModel, Field
 from app.core.pagination import paginate_items
 from app.core.security import decode_access_token, require_admin, require_auth
 from app.services.email_service import _simple_html, trigger_email_background
-from app.services.quota_service import access_job_for_user
+from app.services.quota_service import (
+    access_chat_partner_for_user,
+    access_job_for_user,
+    can_access_chat_partner,
+    get_chat_quota_status,
+)
 from app.services.seed_service import store
 
 logger = logging.getLogger(__name__)
@@ -229,7 +234,30 @@ async def start_or_get_conversation(
     if recipient_id == user_id:
         raise HTTPException(status_code=400, detail="You cannot start a chat with yourself")
 
-    # Enforce 10-job view/unlock quota when a candidate opens chat from a job listing
+    # 1. Dry-check unique chat partner limit (max 10 free people by default) before consuming job quota
+    chat_allowed_preview, _, chat_quota_preview = can_access_chat_partner(
+        user_id=user_id,
+        partner_id=recipient_id,
+        user_role=user_role,
+    )
+    if not chat_allowed_preview:
+        limit_n = chat_quota_preview["batch_size"]
+        price_n = chat_quota_preview["unlock_price_usd"]
+        msg = (
+            f"You have reached the {limit_n}-person chat limit. Unlock {limit_n} more chat partners for ${price_n}."
+            if chat_quota_preview.get("paid_unlock_enabled", True)
+            else f"Maximum {limit_n} unique chat partners allowed per account."
+        )
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "CHAT_QUOTA_EXCEEDED",
+                "message": msg,
+                "chat_quota": chat_quota_preview,
+            },
+        )
+
+    # 2. Enforce job view/unlock quota when a candidate opens chat from an unseen job listing
     if job and job.get("employer_id") != user_id and user_role not in ("admin", "super_admin"):
         has_applied = any(
             a.get("job_id") == job["id"] and a.get("user_id") == user_id
@@ -252,6 +280,29 @@ async def start_or_get_conversation(
                     },
                 )
 
+    # 3. Record/verify unique chat partner slot consumption cleanly
+    chat_allowed, _, chat_quota = access_chat_partner_for_user(
+        user_id=user_id,
+        partner_id=recipient_id,
+        user_role=user_role,
+    )
+    if not chat_allowed:
+        limit_n = chat_quota["batch_size"]
+        price_n = chat_quota["unlock_price_usd"]
+        msg = (
+            f"You have reached the {limit_n}-person chat limit. Unlock {limit_n} more chat partners for ${price_n}."
+            if chat_quota.get("paid_unlock_enabled", True)
+            else f"Maximum {limit_n} unique chat partners allowed per account."
+        )
+        raise HTTPException(
+            status_code=402,
+            detail={
+                "code": "CHAT_QUOTA_EXCEEDED",
+                "message": msg,
+                "chat_quota": chat_quota,
+            },
+        )
+
     pair = sorted([user_id, recipient_id])
     target_job_id = job["id"] if job else None
 
@@ -270,6 +321,7 @@ async def start_or_get_conversation(
         return {
             "conversation": _serialize_conversation(existing, user_id),
             "messages": messages,
+            "chat_quota": chat_quota,
         }
 
     now = datetime.now(timezone.utc)
@@ -299,6 +351,7 @@ async def start_or_get_conversation(
     return {
         "conversation": _serialize_conversation(conv, user_id),
         "messages": [],
+        "chat_quota": chat_quota,
     }
 
 
@@ -314,7 +367,7 @@ async def list_my_conversations(
     total_unread = sum(int((c.get("unread") or {}).get(user_id, 0)) for c in mine)
     paged_convs, meta = paginate_items(mine, page, limit)
     serialized = [_serialize_conversation(c, user_id) for c in paged_convs]
-    return {"conversations": serialized, "unread_total": total_unread, **meta}
+    return {"conversations": serialized, "unread_total": total_unread, "chat_quota": get_chat_quota_status(user_id), **meta}
 
 
 @router.get("/unread-count")
@@ -377,6 +430,31 @@ async def send_chat_message(
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
 
+    recipient_id = next((pid for pid in participants if pid != user_id), "")
+    sender_role = str(user.get("role") or "job_seeker")
+    if recipient_id:
+        chat_allowed, _, chat_quota = access_chat_partner_for_user(
+            user_id=user_id,
+            partner_id=recipient_id,
+            user_role=sender_role,
+        )
+        if not chat_allowed:
+            limit_n = chat_quota["batch_size"]
+            price_n = chat_quota["unlock_price_usd"]
+            err_msg = (
+                f"You have reached the {limit_n}-person chat limit. Unlock {limit_n} more chat partners for ${price_n}."
+                if chat_quota.get("paid_unlock_enabled", True)
+                else f"Maximum {limit_n} unique chat partners allowed per account."
+            )
+            raise HTTPException(
+                status_code=402,
+                detail={
+                    "code": "CHAT_QUOTA_EXCEEDED",
+                    "message": err_msg,
+                    "chat_quota": chat_quota,
+                },
+            )
+
     now = datetime.now(timezone.utc)
     sender_user = store.users.get(user_id, {})
     msg = {
@@ -394,7 +472,6 @@ async def send_chat_message(
 
     unread = conv.setdefault("unread", {})
     unread[user_id] = 0
-    recipient_id = next((pid for pid in participants if pid != user_id), "")
     if recipient_id:
         unread[recipient_id] = int(unread.get(recipient_id, 0)) + 1
 
@@ -434,7 +511,7 @@ async def send_chat_message(
         }
     )
 
-    return {"message": msg, "conversation": _serialize_conversation(conv, user_id)}
+    return {"message": msg, "conversation": _serialize_conversation(conv, user_id), "chat_quota": get_chat_quota_status(user_id)}
 
 
 # ── Super Admin Live Chat Monitoring ──────────────────────────────────────────

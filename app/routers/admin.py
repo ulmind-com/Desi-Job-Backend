@@ -1493,6 +1493,10 @@ class MonetizationConfigUpdateRequest(BaseModel):
     candidate_free_contact_limit: Optional[int] = None
     candidate_unlock_price_usd: Optional[float] = None
     candidate_cooldown_hours: Optional[int] = None
+    chat_partner_quota_enabled: Optional[bool] = None
+    chat_free_partner_limit: Optional[int] = None
+    chat_unlock_price_usd: Optional[float] = None
+    chat_paid_unlock_enabled: Optional[bool] = None
 
 
 @router.get("/monetization-config")

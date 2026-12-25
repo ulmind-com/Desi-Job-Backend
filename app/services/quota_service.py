@@ -23,6 +23,10 @@ def get_monetization_config() -> Dict[str, Any]:
         "candidate_free_contact_limit": max(1, int(merged.get("candidate_free_contact_limit") or base["candidate_free_contact_limit"])),
         "candidate_unlock_price_usd": max(0.5, float(merged.get("candidate_unlock_price_usd") or base["candidate_unlock_price_usd"])),
         "candidate_cooldown_hours": max(0, int(merged.get("candidate_cooldown_hours") if merged.get("candidate_cooldown_hours") is not None else base.get("candidate_cooldown_hours", 0))),
+        "chat_partner_quota_enabled": bool(merged.get("chat_partner_quota_enabled", base.get("chat_partner_quota_enabled", True))),
+        "chat_free_partner_limit": max(1, int(merged.get("chat_free_partner_limit") or base.get("chat_free_partner_limit", 10))),
+        "chat_unlock_price_usd": max(0.5, float(merged.get("chat_unlock_price_usd") or base.get("chat_unlock_price_usd", 10.0))),
+        "chat_paid_unlock_enabled": bool(merged.get("chat_paid_unlock_enabled", base.get("chat_paid_unlock_enabled", True))),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -44,6 +48,10 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "candidate_free_contact_limit",
         "candidate_unlock_price_usd",
         "candidate_cooldown_hours",
+        "chat_partner_quota_enabled",
+        "chat_free_partner_limit",
+        "chat_unlock_price_usd",
+        "chat_paid_unlock_enabled",
     ):
         if k in updates and updates[k] is not None:
             cur[k] = updates[k]
@@ -201,6 +209,122 @@ def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_
     user = store.users.get(employer_id)
     if not user:
         return False, False, get_candidate_quota_status(employer_id)
+
+
+def ensure_chat_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure user dict has persistent chat_quota tracking unique chat partners (backfilling existing conversations)."""
+    cfg = get_monetization_config()
+    chat_limit = cfg["chat_free_partner_limit"]
+    user_id = str(user.get("id") or "")
+    chq = user.get("chat_quota")
+    if not isinstance(chq, dict):
+        seen: List[str] = []
+        if user_id:
+            for conv in store.conversations.values():
+                participants = conv.get("participants") or []
+                if user_id not in participants:
+                    continue
+                other_id = next((pid for pid in participants if pid and pid != user_id), None)
+                if not other_id or other_id in seen:
+                    continue
+                other_role = (store.users.get(other_id) or {}).get("role") or "job_seeker"
+                if other_role in ("admin", "super_admin"):
+                    continue
+                seen.append(other_id)
+        chq = {
+            "unlocked_partner_ids": seen,
+            "credits_remaining": max(0, chat_limit - len(seen)),
+            "total_paid_unlocks": 0,
+            "stripe_sessions": {},
+        }
+        user["chat_quota"] = chq
+    else:
+        chq.setdefault("unlocked_partner_ids", [])
+        if int(chq.get("total_paid_unlocks", 0)) == 0:
+            chq["credits_remaining"] = max(0, chat_limit - len(chq["unlocked_partner_ids"]))
+        elif chq.get("credits_remaining") is None:
+            chq["credits_remaining"] = 0
+        chq.setdefault("total_paid_unlocks", 0)
+        if not isinstance(chq.get("stripe_sessions"), dict):
+            chq["stripe_sessions"] = {}
+    return chq
+
+
+def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
+    cfg = get_monetization_config()
+    user = store.users.get(user_id)
+    batch_size = cfg["chat_free_partner_limit"]
+    if not user:
+        return {
+            "quota_enabled": cfg["chat_partner_quota_enabled"],
+            "credits_remaining": batch_size,
+            "credits_used": 0,
+            "batch_size": batch_size,
+            "unlocked_count": 0,
+            "unlocked_partner_ids": [],
+            "unlock_price_usd": cfg["chat_unlock_price_usd"],
+            "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
+            "is_locked": False,
+            "total_paid_unlocks": 0,
+            "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+        }
+    chq = ensure_chat_quota_record(user)
+    total_paid = int(chq.get("total_paid_unlocks", 0))
+    credits_remaining = max(0, int(chq.get("credits_remaining", 0)))
+    unlocked_count = len(chq.get("unlocked_partner_ids") or [])
+    credits_used = min(batch_size, max(0, batch_size - credits_remaining))
+    return {
+        "quota_enabled": cfg["chat_partner_quota_enabled"],
+        "credits_remaining": credits_remaining,
+        "credits_used": credits_used,
+        "batch_size": batch_size,
+        "unlocked_count": unlocked_count,
+        "unlocked_partner_ids": list(chq.get("unlocked_partner_ids") or []),
+        "unlock_price_usd": cfg["chat_unlock_price_usd"],
+        "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
+        "is_locked": cfg["chat_partner_quota_enabled"] and credits_remaining <= 0,
+        "total_paid_unlocks": total_paid,
+        "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+    }
+
+
+def can_access_chat_partner(user_id: str, partner_id: str, user_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
+    """Read-only check whether user can chat with partner_id without consuming a slot yet."""
+    cfg = get_monetization_config()
+    user = store.users.get(user_id)
+    if not user or not partner_id:
+        return False, False, get_chat_quota_status(user_id)
+    partner_role = (store.users.get(partner_id) or {}).get("role") or "job_seeker"
+    if (
+        not cfg["chat_partner_quota_enabled"]
+        or user_role in ("admin", "super_admin")
+        or partner_role in ("admin", "super_admin")
+        or user_id == partner_id
+    ):
+        return True, True, get_chat_quota_status(user_id)
+    chq = ensure_chat_quota_record(user)
+    if partner_id in chq["unlocked_partner_ids"]:
+        return True, True, get_chat_quota_status(user_id)
+    credits = max(0, int(chq.get("credits_remaining", 0)))
+    return credits > 0, False, get_chat_quota_status(user_id)
+
+
+def access_chat_partner_for_user(user_id: str, partner_id: str, user_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
+    """Check & consume 1 unique chat partner slot when messaging a new partner (cap default 10)."""
+    allowed, already_unlocked, status = can_access_chat_partner(user_id, partner_id, user_role)
+    if not allowed or already_unlocked:
+        return allowed, already_unlocked, status
+    user = store.users.get(user_id)
+    if not user:
+        return False, False, status
+    chq = ensure_chat_quota_record(user)
+    credits = max(0, int(chq.get("credits_remaining", 0)))
+    if credits > 0:
+        chq["unlocked_partner_ids"].append(partner_id)
+        chq["credits_remaining"] = credits - 1
+        store.save_state(immediate=False, scope="core")
+        return True, False, get_chat_quota_status(user_id)
+    return False, False, get_chat_quota_status(user_id)
     if cfg["candidate_contact_free_visible"] or employer_role in ("admin", "super_admin"):
         return True, True, get_candidate_quota_status(employer_id)
     cq = ensure_candidate_quota_record(user)
@@ -219,6 +343,122 @@ def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_
     if changed:
         store.save_state(immediate=False, scope="core")
     return False, False, get_candidate_quota_status(employer_id)
+
+
+def ensure_chat_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
+    """Ensure user dict has persistent chat_quota tracking unique chat partners (backfilling existing conversations)."""
+    cfg = get_monetization_config()
+    chat_limit = cfg["chat_free_partner_limit"]
+    user_id = str(user.get("id") or "")
+    chq = user.get("chat_quota")
+    if not isinstance(chq, dict):
+        seen: List[str] = []
+        if user_id:
+            for conv in store.conversations.values():
+                participants = conv.get("participants") or []
+                if user_id not in participants:
+                    continue
+                other_id = next((pid for pid in participants if pid and pid != user_id), None)
+                if not other_id or other_id in seen:
+                    continue
+                other_role = (store.users.get(other_id) or {}).get("role") or "job_seeker"
+                if other_role in ("admin", "super_admin"):
+                    continue
+                seen.append(other_id)
+        chq = {
+            "unlocked_partner_ids": seen,
+            "credits_remaining": max(0, chat_limit - len(seen)),
+            "total_paid_unlocks": 0,
+            "stripe_sessions": {},
+        }
+        user["chat_quota"] = chq
+    else:
+        chq.setdefault("unlocked_partner_ids", [])
+        if int(chq.get("total_paid_unlocks", 0)) == 0:
+            chq["credits_remaining"] = max(0, chat_limit - len(chq["unlocked_partner_ids"]))
+        elif chq.get("credits_remaining") is None:
+            chq["credits_remaining"] = 0
+        chq.setdefault("total_paid_unlocks", 0)
+        if not isinstance(chq.get("stripe_sessions"), dict):
+            chq["stripe_sessions"] = {}
+    return chq
+
+
+def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
+    cfg = get_monetization_config()
+    user = store.users.get(user_id)
+    batch_size = cfg["chat_free_partner_limit"]
+    if not user:
+        return {
+            "quota_enabled": cfg["chat_partner_quota_enabled"],
+            "credits_remaining": batch_size,
+            "credits_used": 0,
+            "batch_size": batch_size,
+            "unlocked_count": 0,
+            "unlocked_partner_ids": [],
+            "unlock_price_usd": cfg["chat_unlock_price_usd"],
+            "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
+            "is_locked": False,
+            "total_paid_unlocks": 0,
+            "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+        }
+    chq = ensure_chat_quota_record(user)
+    total_paid = int(chq.get("total_paid_unlocks", 0))
+    credits_remaining = max(0, int(chq.get("credits_remaining", 0)))
+    unlocked_count = len(chq.get("unlocked_partner_ids") or [])
+    credits_used = min(batch_size, max(0, batch_size - credits_remaining))
+    return {
+        "quota_enabled": cfg["chat_partner_quota_enabled"],
+        "credits_remaining": credits_remaining,
+        "credits_used": credits_used,
+        "batch_size": batch_size,
+        "unlocked_count": unlocked_count,
+        "unlocked_partner_ids": list(chq.get("unlocked_partner_ids") or []),
+        "unlock_price_usd": cfg["chat_unlock_price_usd"],
+        "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
+        "is_locked": cfg["chat_partner_quota_enabled"] and credits_remaining <= 0,
+        "total_paid_unlocks": total_paid,
+        "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+    }
+
+
+def can_access_chat_partner(user_id: str, partner_id: str, user_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
+    """Read-only check whether user can chat with partner_id without consuming a slot yet."""
+    cfg = get_monetization_config()
+    user = store.users.get(user_id)
+    if not user or not partner_id:
+        return False, False, get_chat_quota_status(user_id)
+    partner_role = (store.users.get(partner_id) or {}).get("role") or "job_seeker"
+    if (
+        not cfg["chat_partner_quota_enabled"]
+        or user_role in ("admin", "super_admin")
+        or partner_role in ("admin", "super_admin")
+        or user_id == partner_id
+    ):
+        return True, True, get_chat_quota_status(user_id)
+    chq = ensure_chat_quota_record(user)
+    if partner_id in chq["unlocked_partner_ids"]:
+        return True, True, get_chat_quota_status(user_id)
+    credits = max(0, int(chq.get("credits_remaining", 0)))
+    return credits > 0, False, get_chat_quota_status(user_id)
+
+
+def access_chat_partner_for_user(user_id: str, partner_id: str, user_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
+    """Check & consume 1 unique chat partner slot when messaging a new partner (cap default 10)."""
+    allowed, already_unlocked, status = can_access_chat_partner(user_id, partner_id, user_role)
+    if not allowed or already_unlocked:
+        return allowed, already_unlocked, status
+    user = store.users.get(user_id)
+    if not user:
+        return False, False, status
+    chq = ensure_chat_quota_record(user)
+    credits = max(0, int(chq.get("credits_remaining", 0)))
+    if credits > 0:
+        chq["unlocked_partner_ids"].append(partner_id)
+        chq["credits_remaining"] = credits - 1
+        store.save_state(immediate=False, scope="core")
+        return True, False, get_chat_quota_status(user_id)
+    return False, False, get_chat_quota_status(user_id)
 
 
 def _compute_free_allowance_state(q: Dict[str, Any], cfg: Dict[str, Any]) -> Dict[str, Any]:
@@ -502,7 +742,13 @@ def record_pending_stripe_session(
         if amount_cents is not None
         else int(
             round(
-                (cfg["candidate_unlock_price_usd"] if unlock_type == "candidate" else cfg["job_unlock_price_usd"])
+                (
+                    cfg["candidate_unlock_price_usd"]
+                    if unlock_type == "candidate"
+                    else cfg["chat_unlock_price_usd"]
+                    if unlock_type == "chat"
+                    else cfg["job_unlock_price_usd"]
+                )
                 * 100
             )
         )
@@ -510,13 +756,31 @@ def record_pending_stripe_session(
     resolved_batch = (
         int(batch_size)
         if batch_size is not None
-        else (cfg["candidate_free_contact_limit"] if unlock_type == "candidate" else cfg["job_free_limit"])
+        else (
+            cfg["candidate_free_contact_limit"]
+            if unlock_type == "candidate"
+            else cfg["chat_free_partner_limit"]
+            if unlock_type == "chat"
+            else cfg["job_free_limit"]
+        )
     )
     if unlock_type == "candidate":
         cq = ensure_candidate_quota_record(user)
         cq["stripe_sessions"][session_id] = {
             "status": "pending",
             "unlock_type": "candidate",
+            "pending_candidate_id": pending_job_id,
+            "amount_cents": resolved_cents,
+            "amount_usd": round(resolved_cents / 100, 2),
+            "currency": "usd",
+            "batch_size": resolved_batch,
+            "created_at": now_iso,
+        }
+    elif unlock_type == "chat":
+        chq = ensure_chat_quota_record(user)
+        chq["stripe_sessions"][session_id] = {
+            "status": "pending",
+            "unlock_type": "chat",
             "pending_candidate_id": pending_job_id,
             "amount_cents": resolved_cents,
             "amount_usd": round(resolved_cents / 100, 2),
@@ -584,6 +848,36 @@ def grant_paid_batch(
         store.save_state(immediate=True, scope="core")
         return True, get_candidate_quota_status(user_id)
 
+    if unlock_type == "chat":
+        chq = ensure_chat_quota_record(user)
+        existing = chq["stripe_sessions"].get(session_id)
+        if isinstance(existing, dict) and existing.get("status") == "credited":
+            return False, get_chat_quota_status(user_id)
+        batch_added = cfg["chat_free_partner_limit"]
+        chq["credits_remaining"] = max(0, int(chq.get("credits_remaining", 0))) + batch_added
+        chq["total_paid_unlocks"] = int(chq.get("total_paid_unlocks", 0)) + 1
+        chq["stripe_sessions"][session_id] = {
+            **(existing if isinstance(existing, dict) else {}),
+            "status": "credited",
+            "unlock_type": "chat",
+            "amount_cents": amount_cents,
+            "amount_usd": round(amount_cents / 100, 2),
+            "currency": "usd",
+            "batch_size": batch_added,
+            "credited_at": now_iso,
+        }
+        store.audit_logs.append({
+            "id": f"pay_{int(now_dt.timestamp())}",
+            "admin_email": user.get("email", user_id),
+            "action": "STRIPE_PAYMENT_CREDITED",
+            "resource_type": "PAYMENT",
+            "resource_id": session_id,
+            "details": f"{user.get('name', user_id)} paid ${round(amount_cents / 100, 2):.2f} USD to unlock +{batch_added} chat partners",
+            "timestamp": now_dt,
+        })
+        store.save_state(immediate=True, scope="core")
+        return True, get_chat_quota_status(user_id)
+
     q = ensure_quota_record(user)
     existing = q["stripe_sessions"].get(session_id)
     if isinstance(existing, dict) and existing.get("status") == "credited":
@@ -640,13 +934,14 @@ def list_admin_payments(
     total_revenue_cents = 0
     job_revenue_cents = 0
     candidate_revenue_cents = 0
+    chat_revenue_cents = 0
     credited_count = 0
     pending_count = 0
 
     for uid, user in store.users.items():
         if not isinstance(user, dict):
             continue
-        for field_name, default_type in (("job_quota", "job"), ("candidate_quota", "candidate")):
+        for field_name, default_type in (("job_quota", "job"), ("candidate_quota", "candidate"), ("chat_quota", "chat")):
             quota_obj = user.get(field_name)
             if not isinstance(quota_obj, dict):
                 continue
@@ -660,7 +955,13 @@ def list_admin_payments(
                 tx_type = str(meta.get("unlock_type") or default_type).lower()
                 default_cents = int(
                     round(
-                        (cfg["candidate_unlock_price_usd"] if tx_type == "candidate" else cfg["job_unlock_price_usd"])
+                        (
+                            cfg["candidate_unlock_price_usd"]
+                            if tx_type == "candidate"
+                            else cfg["chat_unlock_price_usd"]
+                            if tx_type == "chat"
+                            else cfg["job_unlock_price_usd"]
+                        )
                         * 100
                     )
                 )
@@ -668,7 +969,13 @@ def list_admin_payments(
                 amount_usd = round(amount_cents / 100, 2)
                 batch_sz = int(
                     meta.get("batch_size")
-                    or (cfg["candidate_free_contact_limit"] if tx_type == "candidate" else cfg["job_free_limit"])
+                    or (
+                        cfg["candidate_free_contact_limit"]
+                        if tx_type == "candidate"
+                        else cfg["chat_free_partner_limit"]
+                        if tx_type == "chat"
+                        else cfg["job_free_limit"]
+                    )
                 )
                 created_iso = _ts_to_iso(meta.get("created_at"))
                 credited_iso = _ts_to_iso(meta.get("credited_at"))
@@ -685,6 +992,8 @@ def list_admin_payments(
                     paying_users.add(uid)
                     if tx_type == "candidate":
                         candidate_revenue_cents += amount_cents
+                    elif tx_type == "chat":
+                        chat_revenue_cents += amount_cents
                     else:
                         job_revenue_cents += amount_cents
                 else:
@@ -712,7 +1021,13 @@ def list_admin_payments(
                     "timestamp": sort_ts,
                     "user_total_paid_unlocks": int(quota_obj.get("total_paid_unlocks", 0)),
                     "user_unlocked_count": len(
-                        quota_obj.get("unlocked_candidate_ids" if tx_type == "candidate" else "unlocked_job_ids") or []
+                        quota_obj.get(
+                            "unlocked_candidate_ids"
+                            if tx_type == "candidate"
+                            else "unlocked_partner_ids"
+                            if tx_type == "chat"
+                            else "unlocked_job_ids"
+                        ) or []
                     ),
                 })
 
@@ -722,7 +1037,7 @@ def list_admin_payments(
     if status_filter and status_filter.lower() in ("credited", "pending"):
         sf = status_filter.lower()
         filtered = [r for r in filtered if r["status"] == sf]
-    if unlock_type_filter and unlock_type_filter.lower() in ("job", "candidate"):
+    if unlock_type_filter and unlock_type_filter.lower() in ("job", "candidate", "chat"):
         tf = unlock_type_filter.lower()
         filtered = [r for r in filtered if r["unlock_type"] == tf]
     if q and q.strip():
@@ -741,6 +1056,7 @@ def list_admin_payments(
         "total_revenue_cents": total_revenue_cents,
         "job_unlock_revenue_usd": round(job_revenue_cents / 100, 2),
         "candidate_unlock_revenue_usd": round(candidate_revenue_cents / 100, 2),
+        "chat_unlock_revenue_usd": round(chat_revenue_cents / 100, 2),
         "credited_count": credited_count,
         "pending_count": pending_count,
         "total_sessions": len(records),

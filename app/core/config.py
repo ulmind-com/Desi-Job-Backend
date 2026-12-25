@@ -73,6 +73,7 @@ class Settings(BaseSettings):
     JOB_VIEW_COOLDOWN_HOURS: int = int(os.getenv("JOB_VIEW_COOLDOWN_HOURS", "24"))
     JOB_FREE_REFILL_LIMIT: int = int(os.getenv("JOB_FREE_REFILL_LIMIT", "1"))
     JOB_MAX_FREE_LIFETIME: int = int(os.getenv("JOB_MAX_FREE_LIFETIME", "0"))
+    CHAT_FREE_PARTNER_LIMIT: int = int(os.getenv("CHAT_FREE_PARTNER_LIMIT", "10"))
 
     # Super Admin Defaults
     SUPER_ADMIN_NAME: str = "Super Administrator"

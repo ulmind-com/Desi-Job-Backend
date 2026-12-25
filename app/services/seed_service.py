@@ -217,6 +217,10 @@ def _default_monetization_config() -> Dict[str, Any]:
         "candidate_free_contact_limit": 10,
         "candidate_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "candidate_cooldown_hours": 0,
+        "chat_partner_quota_enabled": True,
+        "chat_free_partner_limit": settings.CHAT_FREE_PARTNER_LIMIT,
+        "chat_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
+        "chat_paid_unlock_enabled": True,
         "updated_at": None,
         "updated_by": None,
     }
