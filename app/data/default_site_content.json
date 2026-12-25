@@ -542,11 +542,37 @@
     "mobile_show_all_label": "Show all",
     "mobile_full_page_label": "Full view",
     "mobile_bottom_nav_items": [
-      { "label": "Home", "href": "/", "icon": "home", "tab": "home" },
-      { "label": "Candidates", "href": "/candidates", "icon": "users", "tab": "candidates" },
-      { "label": "Jobs", "href": "/jobs", "icon": "briefcase", "tab": "jobs" },
-      { "label": "Alerts", "href": "/dashboard", "icon": "bell", "tab": "alerts", "action": "notifications" },
-      { "label": "Post Job", "href": "/post-job", "icon": "plus_square", "tab": "post" }
+      {
+        "label": "Home",
+        "href": "/",
+        "icon": "home",
+        "tab": "home"
+      },
+      {
+        "label": "Candidates",
+        "href": "/candidates",
+        "icon": "users",
+        "tab": "candidates"
+      },
+      {
+        "label": "Jobs",
+        "href": "/jobs",
+        "icon": "briefcase",
+        "tab": "jobs"
+      },
+      {
+        "label": "Alerts",
+        "href": "/dashboard",
+        "icon": "bell",
+        "tab": "alerts",
+        "action": "notifications"
+      },
+      {
+        "label": "Post Job",
+        "href": "/post-job",
+        "icon": "plus_square",
+        "tab": "post"
+      }
     ]
   },
   "resume_banner": {
@@ -1494,7 +1520,10 @@
     "auto_refresh_on_logout": true,
     "logout_redirect_path": "",
     "strip_protected_params_on_logout": true,
-    "protected_routes_on_logout": ["/dashboard", "/post-job"],
+    "protected_routes_on_logout": [
+      "/dashboard",
+      "/post-job"
+    ],
     "post_job_requires_employer_title": "Employer / Hiring Account Required to Post Jobs",
     "post_job_requires_employer_subtitle": "You are currently signed in as a Job Seeker (Looking for Work). Only Employer / Hiring accounts can publish job openings.",
     "post_job_switch_cta": "Switch My Account to Employer / Hiring",
