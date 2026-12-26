@@ -4,6 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from pydantic import BaseModel
 from app.schemas.user import UserUpdateRequest, UserDashboardStats
+from app.core.media import slim_media_ref
 from app.core.security import get_current_user_payload, get_optional_user_payload
 from app.core.validators import (
     is_valid_location,
@@ -228,7 +229,7 @@ async def search_candidates_for_employer(
             "has_email": bool((u.get("email") or "").strip()),
             "has_phone": bool((u.get("phone") or "").strip()),
             "contact_unlocked": is_unlocked,
-            "avatar_url": u.get("avatar_url"),
+            "avatar_url": slim_media_ref(u.get("avatar_url")),
             "headline": u.get("headline") or "Job Seeker",
             "location": u_loc if is_valid_location(u_loc) else "",
             "preferred_location": u_req_loc if is_valid_location(u_req_loc) else "",
@@ -398,7 +399,7 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
             "name": u.get("name") or "Member",
             "headline": u.get("headline") or ("Hiring Manager" if u.get("role") == "employer" else "Job Seeker"),
             "location": u_loc if is_valid_location(u_loc) else "",
-            "avatar_url": u.get("avatar_url"),
+            "avatar_url": slim_media_ref(u.get("avatar_url")),
             "role": u.get("role") or "job_seeker",
             "is_verified": bool(u.get("is_verified", False)),
         }))

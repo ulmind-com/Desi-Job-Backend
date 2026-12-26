@@ -6,6 +6,7 @@ from pydantic import BaseModel, EmailStr
 from app.schemas.application import (
     ApplicationCreate, ApplicationStatusUpdate, ApplicationOut, ApplicationListResponse
 )
+from app.core.media import slim_resume_snapshot
 from app.core.pagination import paginate_items
 from app.core.security import require_auth
 from app.services.seed_service import store
@@ -177,6 +178,16 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
     )
     return application
 
+def _serialize_application_row(app_row: dict) -> dict:
+    snap = app_row.get("resume_snapshot")
+    slim_snap = slim_resume_snapshot(snap)
+    if slim_snap is snap:
+        return app_row
+    copied = app_row.copy()
+    copied["resume_snapshot"] = slim_snap
+    return copied
+
+
 @router.get("/my-applications", response_model=ApplicationListResponse)
 async def get_my_applications(
     page: int = Query(1, ge=1),
@@ -192,7 +203,7 @@ async def get_my_applications(
     start_idx = (page - 1) * limit
     
     return {
-        "items": apps[start_idx:start_idx + limit],
+        "items": [_serialize_application_row(a) for a in apps[start_idx:start_idx + limit]],
         "total": total,
         "page": page,
         "limit": limit,
@@ -218,7 +229,7 @@ async def get_received_applications(
     ]
     apps.sort(key=lambda x: x["created_at"], reverse=True)
     paged, meta = paginate_items(apps, page, limit)
-    return {"items": paged, **meta}
+    return {"items": [_serialize_application_row(a) for a in paged], **meta}
 
 @router.get("/job/{job_id}")
 async def get_applications_for_job(
@@ -240,7 +251,7 @@ async def get_applications_for_job(
     apps = [a for a in store.applications.values() if a["job_id"] == job_id]
     apps.sort(key=lambda x: x["created_at"], reverse=True)
     paged, meta = paginate_items(apps, page, limit)
-    return {"items": paged, **meta}
+    return {"items": [_serialize_application_row(a) for a in paged], **meta}
 
 @router.patch("/{application_id}/status")
 async def update_application_status(

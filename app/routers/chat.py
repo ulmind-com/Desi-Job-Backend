@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
+from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
 from app.core.security import decode_access_token, require_admin, require_auth
 from app.services.email_service import _simple_html, trigger_email_background
@@ -101,7 +102,7 @@ def _serialize_participant(uid: str, job: Optional[Dict[str, Any]], unread_map: 
         "name": u.get("name") or "User",
         "email": u.get("email") or "",
         "role": u.get("role") or "job_seeker",
-        "avatar_url": u.get("avatar_url"),
+        "avatar_url": slim_media_ref(u.get("avatar_url")),
         "location": u.get("location") or "",
         "phone": call_phone,
         "online": manager.has_active_connection(uid),
@@ -164,7 +165,7 @@ def _serialize_conversation(conv: Dict[str, Any], viewer_id: str) -> Dict[str, A
             "id": other_id,
             "name": other_user.get("name") or "User",
             "role": other_user.get("role") or "job_seeker",
-            "avatar_url": other_user.get("avatar_url"),
+            "avatar_url": slim_media_ref(other_user.get("avatar_url")),
             "location": other_user.get("location") or "",
             "phone": call_phone,
             "online": manager.has_active_connection(other_id),

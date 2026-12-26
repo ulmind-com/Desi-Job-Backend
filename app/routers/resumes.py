@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException, UploadFile, File, Form, Depends, Q
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from app.schemas.resume import ResumeCreate, ResumeOut, ResumeStructuredData
+from app.core.media import slim_media_ref, slim_resume_snapshot
 from app.core.pagination import paginate_items
 from app.core.security import require_auth, get_optional_user_payload
 from app.core.config import settings
@@ -120,7 +121,13 @@ async def get_my_resumes(
     resumes = [r for r in store.resumes.values() if r["user_id"] == user_id]
     resumes.sort(key=lambda x: x["created_at"], reverse=True)
     paged, meta = paginate_items(resumes, page, limit)
-    return {"items": paged, **meta}
+    slim_items = []
+    for r in paged:
+        copy = r.copy()
+        copy["source_image_url"] = slim_media_ref(copy.get("source_image_url"))
+        copy["data"] = slim_resume_snapshot(copy.get("data"))
+        slim_items.append(copy)
+    return {"items": slim_items, **meta}
 
 @router.get("/{resume_id}")
 async def get_resume_by_id(resume_id: str, user: dict = Depends(require_auth)):

@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr
+from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.services.seed_service import store
@@ -688,9 +689,7 @@ async def get_all_users(
         uid = u.get("id") or ""
         safe = u.copy()
         safe.pop("hashed_password", None)
-        avatar = safe.get("avatar_url")
-        if isinstance(avatar, str) and avatar.startswith("data:") and len(avatar) > 2048:
-            safe["avatar_url"] = None
+        safe["avatar_url"] = slim_media_ref(safe.get("avatar_url"))
         safe["applications_count"] = app_counts.get(uid, 0)
         safe["resumes_count"] = res_counts.get(uid, 0)
         safe["posted_jobs_count"] = job_counts.get(uid, 0)
@@ -1161,14 +1160,6 @@ async def admin_delete_application(application_id: str, admin: dict = Depends(re
     return {"message": "Application deleted successfully"}
 
 
-def _slim_avatar(avatar: Any) -> Optional[str]:
-    if not isinstance(avatar, str) or not avatar:
-        return None
-    if avatar.startswith("data:") and len(avatar) > 2048:
-        return None
-    return avatar
-
-
 def _slim_resume_data(r_data: Any) -> Dict[str, Any]:
     if not isinstance(r_data, dict):
         return {}
@@ -1264,7 +1255,7 @@ async def get_all_resumes_admin(
             filtered.append(item)
         else:
             slim = item.copy()
-            slim["owner_avatar"] = _slim_avatar(slim.get("owner_avatar"))
+            slim["owner_avatar"] = slim_media_ref(slim.get("owner_avatar"))
             slim["data"] = _slim_resume_data(slim.get("data"))
             filtered.append(slim)
 
