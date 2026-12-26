@@ -693,6 +693,19 @@ async def get_all_users(
         if uid:
             job_counts[uid] += 1
 
+    # Fallback IP index from active/historical sessions and visitor profiles for legacy accounts
+    user_latest_ip: Dict[str, str] = {}
+    for sess in store.sessions.values():
+        suid = sess.get("user_id")
+        sip = (sess.get("ip") or "").strip()
+        if suid and sip and sip != "unknown":
+            user_latest_ip[suid] = sip
+    for prof in store.visitor_profiles.values():
+        puid = prof.get("user_id")
+        pip = (prof.get("ip") or "").strip()
+        if puid and pip and pip != "unknown" and puid not in user_latest_ip:
+            user_latest_ip[puid] = pip
+
     counts = {"all": 0, "job_seeker": 0, "employer": 0}
     q_clean = (q or "").strip().lower()
     users_list = []
@@ -708,14 +721,35 @@ async def get_all_users(
 
         if role and role != "all" and u_role != role:
             continue
+
+        uid = u.get("id") or ""
+        reg_ip = (u.get("registration_ip") or "").strip() or user_latest_ip.get(uid, "")
+        last_ip = (u.get("last_ip") or "").strip() or user_latest_ip.get(uid, "") or reg_ip
+        primary_ip = last_ip or reg_ip
+        geo = store.ip_geo_cache.get(primary_ip) or {}
+        is_ip_restricted = bool(
+            (last_ip and last_ip in store.blocked_ips)
+            or (reg_ip and reg_ip in store.blocked_ips)
+        )
+
         if q_clean:
-            hay = f"{u.get('name') or ''} {u.get('email') or ''} {u.get('location') or ''} {u.get('phone') or ''}".lower()
+            hay = (
+                f"{u.get('name') or ''} {u.get('email') or ''} {u.get('location') or ''} "
+                f"{u.get('phone') or ''} {reg_ip} {last_ip}"
+            ).lower()
             if q_clean not in hay:
                 continue
-        uid = u.get("id") or ""
+
         safe = u.copy()
         safe.pop("hashed_password", None)
         safe["avatar_url"] = slim_media_ref(safe.get("avatar_url"))
+        safe["registration_ip"] = reg_ip or None
+        safe["registration_country"] = u.get("registration_country") or geo.get("country_code") or None
+        safe["last_ip"] = last_ip or None
+        safe["last_ip_country"] = u.get("last_ip_country") or geo.get("country_code") or None
+        safe["ip_city"] = geo.get("city") or None
+        safe["ip_country"] = geo.get("country") or None
+        safe["ip_restricted"] = is_ip_restricted
         safe["applications_count"] = app_counts.get(uid, 0)
         safe["resumes_count"] = res_counts.get(uid, 0)
         safe["posted_jobs_count"] = job_counts.get(uid, 0)
@@ -733,6 +767,71 @@ async def update_user_status(user_id: str, is_active: bool, admin: dict = Depend
     user = store.users.get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+
+class UserRestrictIpRequest(BaseModel):
+    restrict: bool = True
+    ip: Optional[str] = None
+    reason: str = "IP restricted for user account by administrator"
+
+
+@router.post("/users/{user_id}/restrict-ip")
+async def admin_restrict_user_ip(
+    user_id: str,
+    req: UserRestrictIpRequest,
+    admin: dict = Depends(require_admin),
+):
+    """Block/restrict or unblock the registered/latest IP address(es) associated with a user account."""
+    user = store.users.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    target_ips: List[str] = []
+    explicit_ip = (req.ip or "").strip()
+    if explicit_ip and explicit_ip != "unknown":
+        target_ips.append(explicit_ip)
+    else:
+        for candidate in (user.get("last_ip"), user.get("registration_ip")):
+            c_ip = str(candidate or "").strip()
+            if c_ip and c_ip != "unknown" and c_ip not in target_ips:
+                target_ips.append(c_ip)
+        for sess in store.sessions.values():
+            if sess.get("user_id") == user_id:
+                s_ip = str(sess.get("ip") or "").strip()
+                if s_ip and s_ip != "unknown" and s_ip not in target_ips:
+                    target_ips.append(s_ip)
+
+    if not target_ips:
+        raise HTTPException(status_code=400, detail="No recorded IP address found for this user account yet.")
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    admin_email = admin.get("email", "admin")
+    if req.restrict:
+        for tip in target_ips:
+            if tip in (store.security_policy or {}).get("allowed_ips", []):
+                remove_allowed_ip(tip, admin_email=admin_email)
+            store.blocked_ips[tip] = {
+                "ip": tip,
+                "reason": req.reason or f"IP restricted for user {user.get('email')}",
+                "blocked_by": admin_email,
+                "blocked_at": now_iso,
+            }
+        force_logoff_user(user_id, admin_email=admin_email)
+    else:
+        for tip in target_ips:
+            store.blocked_ips.pop(tip, None)
+
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "RESTRICT_USER_IP" if req.restrict else "UNRESTRICT_USER_IP",
+        "resource_type": "USER",
+        "resource_id": user_id,
+        "details": f"{'Restricted' if req.restrict else 'Unblocked'} IP(s) {', '.join(target_ips)} for {user.get('email')}",
+        "timestamp": datetime.now(timezone.utc),
+    })
+    store.save_state()
+    return {"ok": True, "restricted": req.restrict, "ips": target_ips}
 
     user["is_active"] = is_active
     user["updated_at"] = datetime.now(timezone.utc)

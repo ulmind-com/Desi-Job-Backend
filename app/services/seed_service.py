@@ -445,11 +445,17 @@ class InMemoryStore:
         if not raw_sec.get("geo_proxy_policy_v1"):
             raw_sec = {
                 **raw_sec,
-                "geo_restriction_enabled": True,
                 "allowed_countries": raw_sec.get("allowed_countries") or ["US"],
                 "block_proxy_vpn": True,
                 "block_datacenter_vpn": True,
                 "geo_proxy_policy_v1": True,
+            }
+        # Default geo-blocking to OFF unless an administrator explicitly enables it from Admin Console
+        if not raw_sec.get("geo_admin_controlled_v2"):
+            raw_sec = {
+                **raw_sec,
+                "geo_restriction_enabled": False,
+                "geo_admin_controlled_v2": True,
             }
         if not raw_sec.get("email_allowlist_v1"):
             existing_emails = [

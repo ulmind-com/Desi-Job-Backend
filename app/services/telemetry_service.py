@@ -1122,7 +1122,7 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         sess_timeout = 0
     return {
-        "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", True)),
+        "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", base["geo_restriction_enabled"])),
         "allowed_countries": countries or ["US"],
         "allowed_ips": ips,
         "allowed_ip_meta": clean_meta,

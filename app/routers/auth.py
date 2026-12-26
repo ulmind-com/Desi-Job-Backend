@@ -38,6 +38,25 @@ from app.services.telemetry_service import (
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
+def _stamp_user_ip(user: dict, request: Request, is_registration: bool = False) -> None:
+    """Capture registration and latest login IP/country on the user account for Admin visibility & per-user IP restriction."""
+    ip = extract_client_ip(request)
+    if not ip or ip == "unknown":
+        return
+    cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
+    if cc in ("XX", "T1", "LOCAL"):
+        cc = ""
+    if not cc:
+        cc = str((store.ip_geo_cache.get(ip) or {}).get("country_code") or "").strip().upper()
+    if is_registration or not (user.get("registration_ip") or "").strip():
+        user["registration_ip"] = ip
+        if cc:
+            user["registration_country"] = cc
+    user["last_ip"] = ip
+    if cc:
+        user["last_ip_country"] = cc
+
+
 def _split_names(full_name: Optional[str], first_name: Optional[str] = None, last_name: Optional[str] = None) -> tuple[str, str, str]:
     fn = (first_name or "").strip()
     ln = (last_name or "").strip()
@@ -130,6 +149,7 @@ async def register(req: RegisterRequest, request: Request):
         "created_at": now,
         "updated_at": now
     }
+    _stamp_user_ip(new_user, request, is_registration=True)
     ensure_user_subscriptions(new_user)
     store.users[user_id] = new_user
     store.save_state()
@@ -233,7 +253,9 @@ async def login(req: LoginRequest, request: Request):
 
     auth_cfg = await get_cms_section("auth_signup")
     _apply_or_validate_login_role(auth_cfg, user, req.role)
+    _stamp_user_ip(user, request, is_registration=False)
     auto_allow_ip_for_authorized_email(user.get("email"), extract_client_ip(request))
+    store.save_state(immediate=False, scope="core")
 
     sid = create_user_session(user, request=request)
     token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
@@ -452,11 +474,13 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "created_at": now,
             "updated_at": now
         }
+        _stamp_user_ip(user, request, is_registration=True)
         ensure_user_subscriptions(user)
         store.users[user_id] = user
         store.save_state()
         send_welcome_email(user["email"], user["name"], user["role"])
 
+    _stamp_user_ip(user, request, is_registration=False)
     auto_allow_ip_for_authorized_email(user.get("email"), extract_client_ip(request))
     sid = create_user_session(user, request=request)
     token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
