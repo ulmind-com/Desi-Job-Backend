@@ -333,6 +333,21 @@ async def list_jobs_seo_index(
     return {"items": slim_items, **meta}
 
 
+def _format_posted_at_display(raw_dt: Any) -> Optional[str]:
+    parsed: Optional[datetime] = None
+    if isinstance(raw_dt, datetime):
+        parsed = raw_dt if raw_dt.tzinfo else raw_dt.replace(tzinfo=timezone.utc)
+    elif isinstance(raw_dt, str) and raw_dt.strip():
+        try:
+            tmp = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
+            parsed = tmp if tmp.tzinfo else tmp.replace(tzinfo=timezone.utc)
+        except ValueError:
+            parsed = None
+    if not parsed:
+        return None
+    return parsed.strftime("%b %d, %Y, %I:%M %p UTC")
+
+
 @router.get("/my/jobs")
 async def get_my_posted_jobs(
     page: int = Query(1, ge=1),
@@ -366,6 +381,7 @@ async def get_my_posted_jobs(
             continue
         j_copy = j.copy()
         j_copy["applications_count"] = live_count
+        j_copy["posted_at_display"] = _format_posted_at_display(j.get("created_at"))
         my_jobs.append(j_copy)
 
     if sort_by == "most_applicants":
