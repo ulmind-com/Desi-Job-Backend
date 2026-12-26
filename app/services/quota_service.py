@@ -5,24 +5,103 @@ from app.core.config import settings
 from app.services.seed_service import _default_monetization_config, store
 
 
+_COOLDOWN_MULTIPLIERS = {"hours": 1, "days": 24, "weeks": 168}
+
+
+def _normalize_cooldown(
+    value: Any,
+    unit: Any,
+    hours: Any,
+    default_hours: int = 24,
+) -> Dict[str, Any]:
+    """Normalize hours/days/weeks cooldown configuration and produce human labels."""
+    clean_unit = str(unit or "").strip().lower()
+    if clean_unit in ("hour", "hr", "hrs"):
+        clean_unit = "hours"
+    elif clean_unit in ("day", "d"):
+        clean_unit = "days"
+    elif clean_unit in ("week", "wk", "wks", "w"):
+        clean_unit = "weeks"
+
+    if clean_unit in _COOLDOWN_MULTIPLIERS and value is not None:
+        val = max(0, int(value))
+        total_hours = val * _COOLDOWN_MULTIPLIERS[clean_unit]
+    else:
+        raw_h = max(0, int(hours if hours is not None else default_hours))
+        total_hours = raw_h
+        if raw_h == 0:
+            clean_unit = clean_unit if clean_unit in _COOLDOWN_MULTIPLIERS else "days"
+            val = 0
+        elif raw_h % 168 == 0:
+            clean_unit = "weeks"
+            val = raw_h // 168
+        elif raw_h % 24 == 0:
+            clean_unit = "days"
+            val = raw_h // 24
+        else:
+            clean_unit = "hours"
+            val = raw_h
+
+    if total_hours <= 0 or val <= 0:
+        label = "Paid Only"
+        short_label = "Paid Only"
+    elif clean_unit == "weeks":
+        label = f"{val} {'Week' if val == 1 else 'Weeks'}"
+        short_label = f"{val}w"
+    elif clean_unit == "days":
+        label = f"{val} {'Day' if val == 1 else 'Days'}"
+        short_label = f"{val}d"
+    else:
+        label = f"{val} {'Hour' if val == 1 else 'Hours'}"
+        short_label = f"{val}h"
+
+    return {
+        "hours": total_hours,
+        "value": val,
+        "unit": clean_unit if clean_unit in _COOLDOWN_MULTIPLIERS else "days",
+        "label": label,
+        "short_label": short_label,
+    }
+
+
 def get_monetization_config() -> Dict[str, Any]:
     """Return normalized backend monetization settings (zero hardcoding)."""
     base = _default_monetization_config()
     raw = getattr(store, "monetization_config", None) or {}
     merged = {**base, **raw}
+    job_cd = _normalize_cooldown(
+        merged.get("job_cooldown_value"),
+        merged.get("job_cooldown_unit"),
+        merged.get("job_cooldown_hours"),
+        default_hours=base["job_cooldown_hours"],
+    )
+    cand_cd = _normalize_cooldown(
+        merged.get("candidate_cooldown_value"),
+        merged.get("candidate_cooldown_unit"),
+        merged.get("candidate_cooldown_hours"),
+        default_hours=base.get("candidate_cooldown_hours", 0),
+    )
     return {
         "job_contact_free_visible": bool(merged.get("job_contact_free_visible", True)),
         "job_view_quota_enabled": bool(merged.get("job_view_quota_enabled", True)),
         "job_free_limit": max(1, int(merged.get("job_free_limit") or base["job_free_limit"])),
         "category_free_preview_limit": max(1, int(merged.get("category_free_preview_limit") or base.get("category_free_preview_limit", 9))),
         "job_unlock_price_usd": max(0.5, float(merged.get("job_unlock_price_usd") or base["job_unlock_price_usd"])),
-        "job_cooldown_hours": max(0, int(merged.get("job_cooldown_hours") if merged.get("job_cooldown_hours") is not None else base["job_cooldown_hours"])),
+        "job_cooldown_hours": job_cd["hours"],
+        "job_cooldown_value": job_cd["value"],
+        "job_cooldown_unit": job_cd["unit"],
+        "job_cooldown_label": job_cd["label"],
+        "job_cooldown_short_label": job_cd["short_label"],
         "job_free_refill_limit": max(-1, int(merged.get("job_free_refill_limit") if merged.get("job_free_refill_limit") is not None else base.get("job_free_refill_limit", 1))),
         "job_max_free_lifetime": max(0, int(merged.get("job_max_free_lifetime") if merged.get("job_max_free_lifetime") is not None else base.get("job_max_free_lifetime", 0))),
         "candidate_contact_free_visible": bool(merged.get("candidate_contact_free_visible", False)),
         "candidate_free_contact_limit": max(1, int(merged.get("candidate_free_contact_limit") or base["candidate_free_contact_limit"])),
         "candidate_unlock_price_usd": max(0.5, float(merged.get("candidate_unlock_price_usd") or base["candidate_unlock_price_usd"])),
-        "candidate_cooldown_hours": max(0, int(merged.get("candidate_cooldown_hours") if merged.get("candidate_cooldown_hours") is not None else base.get("candidate_cooldown_hours", 0))),
+        "candidate_cooldown_hours": cand_cd["hours"],
+        "candidate_cooldown_value": cand_cd["value"],
+        "candidate_cooldown_unit": cand_cd["unit"],
+        "candidate_cooldown_label": cand_cd["label"],
+        "candidate_cooldown_short_label": cand_cd["short_label"],
         "chat_partner_quota_enabled": bool(merged.get("chat_partner_quota_enabled", base.get("chat_partner_quota_enabled", True))),
         "chat_free_partner_limit": max(1, int(merged.get("chat_free_partner_limit") or base.get("chat_free_partner_limit", 10))),
         "chat_unlock_price_usd": max(0.5, float(merged.get("chat_unlock_price_usd") or base.get("chat_unlock_price_usd", 10.0))),
@@ -42,12 +121,16 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "category_free_preview_limit",
         "job_unlock_price_usd",
         "job_cooldown_hours",
+        "job_cooldown_value",
+        "job_cooldown_unit",
         "job_free_refill_limit",
         "job_max_free_lifetime",
         "candidate_contact_free_visible",
         "candidate_free_contact_limit",
         "candidate_unlock_price_usd",
         "candidate_cooldown_hours",
+        "candidate_cooldown_value",
+        "candidate_cooldown_unit",
         "chat_partner_quota_enabled",
         "chat_free_partner_limit",
         "chat_unlock_price_usd",
@@ -55,6 +138,30 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
     ):
         if k in updates and updates[k] is not None:
             cur[k] = updates[k]
+
+    # Recompute normalized job & candidate cooldowns cleanly whether caller passed unit+value or hours
+    has_job_uv = updates.get("job_cooldown_unit") is not None or updates.get("job_cooldown_value") is not None
+    job_cd = _normalize_cooldown(
+        cur.get("job_cooldown_value") if has_job_uv else None,
+        cur.get("job_cooldown_unit") if has_job_uv else None,
+        cur.get("job_cooldown_hours"),
+        default_hours=24,
+    )
+    cur["job_cooldown_hours"] = job_cd["hours"]
+    cur["job_cooldown_value"] = job_cd["value"]
+    cur["job_cooldown_unit"] = job_cd["unit"]
+
+    has_cand_uv = updates.get("candidate_cooldown_unit") is not None or updates.get("candidate_cooldown_value") is not None
+    cand_cd = _normalize_cooldown(
+        cur.get("candidate_cooldown_value") if has_cand_uv else None,
+        cur.get("candidate_cooldown_unit") if has_cand_uv else None,
+        cur.get("candidate_cooldown_hours"),
+        default_hours=0,
+    )
+    cur["candidate_cooldown_hours"] = cand_cd["hours"]
+    cur["candidate_cooldown_value"] = cand_cd["value"]
+    cur["candidate_cooldown_unit"] = cand_cd["unit"]
+
     cur["updated_at"] = datetime.now(timezone.utc).isoformat()
     cur["updated_by"] = admin_email
     store.monetization_config = cur
@@ -65,8 +172,8 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "resource_type": "SETTINGS",
         "resource_id": "monetization_config",
         "details": (
-            f"CandidateContactFree={cur['candidate_contact_free_visible']} (limit={cur['candidate_free_contact_limit']}), "
-            f"JobContactFree={cur['job_contact_free_visible']}, JobLimit={cur['job_free_limit']}"
+            f"CandidateContactFree={cur['candidate_contact_free_visible']} (limit={cur['candidate_free_contact_limit']}, cd={cand_cd['label']}), "
+            f"JobContactFree={cur['job_contact_free_visible']}, JobLimit={cur['job_free_limit']}, JobCooldown={job_cd['label']}"
         ),
         "timestamp": datetime.now(timezone.utc),
     })
@@ -195,6 +302,10 @@ def get_candidate_quota_status(user_id: str) -> Dict[str, Any]:
         "unlocked_candidate_ids": list(cq.get("unlocked_candidate_ids") or []),
         "unlock_price_usd": cfg["candidate_unlock_price_usd"],
         "cooldown_hours": cfg["candidate_cooldown_hours"],
+        "cooldown_value": cfg["candidate_cooldown_value"],
+        "cooldown_unit": cfg["candidate_cooldown_unit"],
+        "cooldown_label": cfg["candidate_cooldown_label"],
+        "cooldown_short_label": cfg["candidate_cooldown_short_label"],
         "cooldown_until": cq.get("cooldown_until"),
         "seconds_remaining": seconds_remaining,
         "is_locked": (not cfg["candidate_contact_free_visible"]) and credits_remaining <= 0,
@@ -580,6 +691,10 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         "max_free_jobs_lifetime": state["effective_max_free_jobs"],
         "free_jobs_used": state["free_jobs_used"],
         "cooldown_hours": cfg["job_cooldown_hours"],
+        "cooldown_value": cfg["job_cooldown_value"],
+        "cooldown_unit": cfg["job_cooldown_unit"],
+        "cooldown_label": cfg["job_cooldown_label"],
+        "cooldown_short_label": cfg["job_cooldown_short_label"],
         "can_wait_for_free_refill": state["can_wait_for_free_refill"],
         "free_limit_exhausted": free_limit_exhausted,
         "unlock_price_usd": cfg["job_unlock_price_usd"],
@@ -617,6 +732,10 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
             "max_free_jobs_lifetime": effective_max,
             "free_jobs_used": 0,
             "cooldown_hours": cfg["job_cooldown_hours"],
+            "cooldown_value": cfg["job_cooldown_value"],
+            "cooldown_unit": cfg["job_cooldown_unit"],
+            "cooldown_label": cfg["job_cooldown_label"],
+            "cooldown_short_label": cfg["job_cooldown_short_label"],
             "can_wait_for_free_refill": can_wait,
             "free_limit_exhausted": not can_wait,
             "unlock_price_usd": cfg["job_unlock_price_usd"],

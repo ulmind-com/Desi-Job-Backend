@@ -43,12 +43,12 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
     if not allowed:
         mon_cfg = get_monetization_config()
         limit_n = mon_cfg["job_free_limit"]
-        hours_n = mon_cfg["job_cooldown_hours"]
+        cooldown_lbl = mon_cfg.get("job_cooldown_label") or f"{mon_cfg['job_cooldown_hours']} hours"
         price_n = mon_cfg["job_unlock_price_usd"]
         if quota.get("free_limit_exhausted"):
             err_msg = f"Your lifetime free job view limit has been reached. Unlock {limit_n} more jobs for ${price_n}."
         else:
-            err_msg = f"You have used all {limit_n} job views for this period. Wait {hours_n} hours or unlock {limit_n} more jobs for ${price_n}."
+            err_msg = f"You have used all {limit_n} job views for this period. Wait {cooldown_lbl} or unlock {limit_n} more jobs for ${price_n}."
         raise HTTPException(
             status_code=402,
             detail={
