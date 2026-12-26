@@ -156,7 +156,9 @@ def _apply_or_validate_login_role(auth_cfg: dict, user: dict, selected_role: Opt
         return
 
     restrict_strictly = bool(auth_cfg.get("restrict_login_by_selected_role", False))
-    ask_popup = bool(auth_cfg.get("ask_role_popup_on_login", True))
+    ask_popup = bool(auth_cfg.get("ask_role_popup_on_login", True)) or bool(
+        auth_cfg.get("force_role_popup_on_login", True)
+    )
     allow_dual_switch = bool(auth_cfg.get("allow_dual_role_switch_on_login", True)) or bool(
         auth_cfg.get("allow_dual_role_mode", True)
     )
@@ -356,10 +358,13 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             store.save_state()
         else:
             actual_role = (user.get("role") or "job_seeker").strip()
+            force_popup = bool(auth_cfg.get("ask_role_popup_on_login", True)) or bool(
+                auth_cfg.get("force_role_popup_on_login", True)
+            )
             if (
                 actual_role not in ("admin", "super_admin")
                 and not explicit_role
-                and bool(auth_cfg.get("ask_role_popup_on_login", True))
+                and force_popup
             ):
                 return _profile_completion_payload(
                     email=email,
@@ -371,7 +376,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                     is_new_user=False,
                     require_phone=False,
                     message=auth_cfg.get("role_popup_login_subtitle")
-                    or "Select whether you are logging in as a Job Seeker or Hiring Employer.",
+                    or "Please select whether you want to log in as an Employee (Job Seeker) or Employer (Hiring) to continue.",
                 )
             _apply_or_validate_login_role(auth_cfg, user, explicit_role)
     else:

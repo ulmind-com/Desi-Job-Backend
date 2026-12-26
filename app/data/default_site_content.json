@@ -1501,19 +1501,20 @@
     ]
   },
   "auth_signup": {
-    "role_prompt_label": "Are you looking for a job, or hiring?",
-    "role_required_error": "Please tap whether you are looking for a job (I Want a Job) or hiring (I Am Hiring) first.",
+    "role_prompt_label": "How are you signing in today?",
+    "role_required_error": "Please choose Employee (Job Seeker) or Employer (Hiring) from the pop-up to continue.",
     "require_explicit_role_selection": true,
     "require_two_step_role_popup": true,
     "ask_role_popup_on_signup": true,
     "ask_role_popup_on_login": true,
+    "force_role_popup_on_login": true,
     "allow_dual_role_mode": true,
     "allow_dual_role_switch_on_login": true,
     "restrict_login_by_selected_role": false,
-    "role_popup_signup_title": "Are you looking for a job, or hiring?",
-    "role_popup_signup_subtitle": "Tap one option below to start — you can both look for jobs and hire anytime.",
-    "role_popup_login_title": "Sign In: Looking for a Job or Hiring?",
-    "role_popup_login_subtitle": "Tap whether you want to browse jobs or hire workers in this session.",
+    "role_popup_signup_title": "Sign Up as Employee or Employer",
+    "role_popup_signup_subtitle": "Choose Employee (Job Seeker) or Employer (Hiring) to start — you can switch anytime.",
+    "role_popup_login_title": "Log In as Employee or Employer",
+    "role_popup_login_subtitle": "Please select whether you want to log in as an Employee (Job Seeker) or Employer (Hiring) to continue.",
     "role_mismatch_error_template": "This account is registered as {actual_role}, not {selected_role}. Please log in under {actual_role}.",
     "allow_job_seeker_post_job": true,
     "allow_employer_apply_jobs": true,
@@ -1530,14 +1531,14 @@
     "roles": [
       {
         "value": "job_seeker",
-        "title": "I Want a Job",
-        "subtitle": "Looking for work in stores, hotels, restaurants & more",
-        "badge": "Job Seeker"
+        "title": "Employee (Job Seeker)",
+        "subtitle": "Looking for work in stores, hotels, restaurants & applying to jobs",
+        "badge": "Employee"
       },
       {
         "value": "employer",
-        "title": "I Am Hiring",
-        "subtitle": "Business owner posting jobs & hiring workers",
+        "title": "Employer (Hiring)",
+        "subtitle": "Business owner posting jobs, reviewing applicants & hiring talent",
         "badge": "Employer"
       }
     ]
