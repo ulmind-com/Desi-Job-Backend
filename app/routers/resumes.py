@@ -11,6 +11,7 @@ from app.core.security import require_auth, get_optional_user_payload
 from app.core.config import settings
 from app.services.grok_service import extract_resume_from_image, extract_resume_from_text
 from app.services.pdf_service import generate_resume_pdf
+from app.services.quota_service import get_monetization_config
 from app.services.seed_service import store
 
 router = APIRouter(prefix="/resumes", tags=["AI Resumes"])
@@ -28,6 +29,8 @@ async def process_resume_image(
     Accepts JPG/PNG image of paper/handwritten resume (with optional OCR text),
     processes via Groq AI, and returns editable structured resume JSON.
     """
+    if not get_monetization_config().get("ai_resume_ocr_enabled", True):
+        raise HTTPException(status_code=403, detail="AI Photo Resume OCR is currently disabled by Administrator policy.")
     # Validate extension
     ext = file.filename.split(".")[-1].lower() if file.filename else "jpg"
     if ext not in ["jpg", "jpeg", "png", "webp"]:

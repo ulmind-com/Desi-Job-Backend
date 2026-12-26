@@ -24,6 +24,12 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
     user_role = user.get("role") or "job_seeker"
     mon_cfg = get_monetization_config()
 
+    if mon_cfg.get("maintenance_mode_enabled"):
+        raise HTTPException(
+            status_code=503,
+            detail=mon_cfg.get("maintenance_message") or "Platform is currently in maintenance mode.",
+        )
+
     if not mon_cfg.get("allow_job_apply_enabled", True):
         raise HTTPException(
             status_code=403,
@@ -40,6 +46,15 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
     job = store.jobs.get(req.job_id)
     if not job or job.get("status") != "active":
         raise HTTPException(status_code=400, detail="This job opening is no longer active or accepting applications")
+
+    max_apps = int(mon_cfg.get("max_applications_per_job") or 0)
+    if max_apps > 0:
+        cur_apps = sum(1 for a in store.applications.values() if a.get("job_id") == req.job_id)
+        if cur_apps >= max_apps:
+            raise HTTPException(
+                status_code=400,
+                detail="This job opening has reached the maximum number of applications.",
+            )
 
     # Prevent duplicate applications
     for app in store.applications.values():

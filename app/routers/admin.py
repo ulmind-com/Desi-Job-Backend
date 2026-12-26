@@ -1,8 +1,11 @@
+import csv
+import io
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
@@ -1529,6 +1532,24 @@ class MonetizationConfigUpdateRequest(BaseModel):
     email_notifications_enabled: Optional[bool] = None
     resend_from_email: Optional[str] = None
     resend_api_key: Optional[str] = None
+    # Enterprise Command Center Controls
+    maintenance_mode_enabled: Optional[bool] = None
+    maintenance_message: Optional[str] = None
+    announcement_bar_enabled: Optional[bool] = None
+    announcement_bar_text: Optional[str] = None
+    announcement_bar_cta_label: Optional[str] = None
+    announcement_bar_cta_href: Optional[str] = None
+    announcement_bar_bg: Optional[str] = None
+    ai_resume_ocr_enabled: Optional[bool] = None
+    ai_job_match_scoring_enabled: Optional[bool] = None
+    ai_duplicate_job_detector_enabled: Optional[bool] = None
+    ai_spam_moderation_enabled: Optional[bool] = None
+    employer_kyc_verification_required: Optional[bool] = None
+    featured_jobs_enabled: Optional[bool] = None
+    featured_job_price_usd: Optional[float] = None
+    default_job_expiry_days: Optional[int] = None
+    max_applications_per_job: Optional[int] = None
+    early_applicant_threshold: Optional[int] = None
 
 
 class DigestConfigUpdateRequest(BaseModel):
@@ -1774,4 +1795,240 @@ async def admin_forward_job_request(
         "ok": True,
         "email_sent": bool(email_res.get("sent")),
         "request": target,
+    }
+
+
+@router.patch("/users/{user_id}/verify")
+async def admin_verify_user(user_id: str, is_verified: bool, admin: dict = Depends(require_admin)):
+    user = store.users.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    user["is_verified"] = is_verified
+    user["updated_at"] = datetime.now(timezone.utc)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin.get("email"),
+        "action": "USER_VERIFICATION_UPDATED",
+        "resource_type": "USER",
+        "resource_id": user_id,
+        "details": f"Set verified={is_verified} for {user.get('email')}",
+        "timestamp": datetime.now(timezone.utc),
+    })
+    store.save_state()
+    return {"ok": True, "user_id": user_id, "is_verified": is_verified}
+
+
+@router.patch("/jobs/{job_id}/feature")
+async def admin_feature_job(
+    job_id: str,
+    is_featured: Optional[bool] = None,
+    is_urgent: Optional[bool] = None,
+    admin: dict = Depends(require_admin),
+):
+    job = store.jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if is_featured is not None:
+        job["is_featured"] = bool(is_featured)
+    if is_urgent is not None:
+        job["is_urgent"] = bool(is_urgent)
+    job["updated_at"] = datetime.now(timezone.utc)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin.get("email"),
+        "action": "JOB_BOOST_UPDATED",
+        "resource_type": "JOB",
+        "resource_id": job_id,
+        "details": f"Updated job {job.get('title')}: featured={job.get('is_featured')}, urgent={job.get('is_urgent')}",
+        "timestamp": datetime.now(timezone.utc),
+    })
+    store.save_state(bump_catalog=True)
+    return {"ok": True, "job_id": job_id, "is_featured": bool(job.get("is_featured")), "is_urgent": bool(job.get("is_urgent"))}
+
+
+@router.post("/jobs/sweep-expired")
+async def admin_sweep_expired_jobs(admin: dict = Depends(require_admin)):
+    cfg = get_monetization_config()
+    days = max(1, int(cfg.get("default_job_expiry_days") or 30))
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=days)
+    archived = 0
+    for j in store.jobs.values():
+        if j.get("status") != "active" or j.get("is_featured"):
+            continue
+        dt = _parse_dt(j.get("created_at"))
+        if dt and dt < cutoff:
+            j["status"] = "expired"
+            j["updated_at"] = now
+            archived += 1
+    if archived > 0:
+        store.audit_logs.append({
+            "id": f"log_{uuid.uuid4().hex[:8]}",
+            "admin_email": admin.get("email"),
+            "action": "SWEEP_EXPIRED_JOBS",
+            "resource_type": "JOB",
+            "resource_id": "bulk",
+            "details": f"Archived {archived} jobs older than {days} days",
+            "timestamp": now,
+        })
+        store.save_state(bump_catalog=True)
+    return {"ok": True, "archived_count": archived, "expiry_days": days}
+
+
+class AdminBroadcastRequest(BaseModel):
+    audience: str = "all"  # all | job_seekers | employers | subscribed
+    state_filter: Optional[str] = None
+    title: str
+    message: str
+    send_email: bool = True
+
+
+@router.post("/broadcast")
+async def admin_send_broadcast(req: AdminBroadcastRequest, admin: dict = Depends(require_admin)):
+    title_clean = (req.title or "").strip()
+    msg_clean = (req.message or "").strip()
+    if len(title_clean) < 3 or len(msg_clean) < 5:
+        raise HTTPException(status_code=400, detail="Broadcast title and message are required.")
+
+    aud = (req.audience or "all").lower()
+    st_filter = (req.state_filter or "").strip().lower()
+    now = datetime.now(timezone.utc)
+    targets = []
+    for u in store.users.values():
+        if not u.get("is_active", True) or u.get("role") in ("admin", "super_admin"):
+            continue
+        u_role = u.get("role") or "job_seeker"
+        if aud == "job_seekers" and u_role != "job_seeker":
+            continue
+        if aud == "employers" and u_role != "employer":
+            continue
+        if aud == "subscribed":
+            subs = u.get("email_subscriptions") or {}
+            if subs.get("unsubscribed_at") or subs.get("marketing_announcements") is False:
+                continue
+        if st_filter and st_filter not in str(u.get("location") or "").lower() and st_filter not in str(u.get("preferred_location") or "").lower():
+            continue
+        targets.append(u)
+
+    notif_count = 0
+    email_count = 0
+    for u in targets:
+        nid = f"notif_{uuid.uuid4().hex[:10]}"
+        store.notifications[nid] = {
+            "id": nid,
+            "user_id": u["id"],
+            "title": title_clean,
+            "message": msg_clean,
+            "type": "admin_broadcast",
+            "is_read": False,
+            "created_at": now,
+        }
+        notif_count += 1
+        if req.send_email and u.get("email"):
+            res = await send_email(
+                to=str(u["email"]),
+                subject=title_clean,
+                html=f"<div style='font-family:Arial,sans-serif;padding:20px;'><h2 style='color:#17324D;'>{title_clean}</h2><p style='color:#334155;line-height:1.6;'>{msg_clean}</p><p style='margin-top:16px;font-size:12px;color:#64748b;'>— Desi Jobs Team (hireadesi.com)</p></div>",
+            )
+            if res.get("sent"):
+                email_count += 1
+
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin.get("email"),
+        "action": "ADMIN_BROADCAST_SENT",
+        "resource_type": "BROADCAST",
+        "resource_id": aud,
+        "details": f"Broadcast '{title_clean}' to {notif_count} accounts (emails sent: {email_count})",
+        "timestamp": now,
+    })
+    store.save_state(immediate=True, scope="core")
+    return {"ok": True, "notifications_sent": notif_count, "emails_sent": email_count, "audience": aud}
+
+
+@router.get("/export/{resource}")
+async def admin_export_csv(resource: str, admin: dict = Depends(require_admin)):
+    res_name = resource.strip().lower()
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+
+    if res_name == "users":
+        writer.writerow(["ID", "Name", "Email", "Phone", "Role", "Location", "Preferred Location", "Verified", "Active", "Created At"])
+        for u in store.users.values():
+            if u.get("role") in ("admin", "super_admin"):
+                continue
+            writer.writerow([
+                u.get("id"), u.get("name"), u.get("email"), u.get("phone"),
+                u.get("role"), u.get("location"), u.get("preferred_location"),
+                u.get("is_verified", False), u.get("is_active", True), u.get("created_at"),
+            ])
+    elif res_name == "jobs":
+        writer.writerow(["ID", "Title", "Company", "Category", "Location", "Status", "Featured", "Urgent", "Applications", "Views", "Created At"])
+        for j in store.jobs.values():
+            writer.writerow([
+                j.get("id"), j.get("title"), j.get("company"), j.get("category"),
+                j.get("location"), j.get("status"), j.get("is_featured", False),
+                j.get("is_urgent", False), j.get("applications_count", 0),
+                j.get("views_count", 0), j.get("created_at"),
+            ])
+    elif res_name == "applications":
+        writer.writerow(["ID", "Job ID", "Candidate Name", "Email", "Phone", "Status", "Created At"])
+        for a in store.applications.values():
+            writer.writerow([
+                a.get("id"), a.get("job_id"), a.get("full_name"), a.get("email"),
+                a.get("phone"), a.get("status"), a.get("created_at"),
+            ])
+    elif res_name == "payments":
+        items, _ = list_admin_payments()
+        writer.writerow(["Session ID", "User Name", "User Email", "Type", "Amount USD", "Batch Added", "Status", "Credited At"])
+        for p in items:
+            writer.writerow([
+                p.get("session_id"), p.get("user_name"), p.get("user_email"),
+                p.get("unlock_type"), p.get("amount_usd"), p.get("batch_size"),
+                p.get("status"), p.get("credited_at"),
+            ])
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported export resource. Use: users, jobs, applications, or payments.")
+
+    buf.seek(0)
+    filename = f"desijobs_{res_name}_{datetime.now(timezone.utc).strftime('%Y%m%d')}.csv"
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+@router.get("/system-health")
+async def admin_system_health(admin: dict = Depends(require_admin)):
+    mon = get_monetization_config()
+    sec = get_security_policy()
+    dig = get_digest_config()
+    active_jobs = sum(1 for j in store.jobs.values() if j.get("status") == "active")
+    featured_jobs = sum(1 for j in store.jobs.values() if j.get("is_featured"))
+    verified_employers = sum(1 for u in store.users.values() if u.get("role") == "employer" and u.get("is_verified"))
+    total_employers = sum(1 for u in store.users.values() if u.get("role") == "employer")
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "counts": {
+            "users": sum(1 for u in store.users.values() if u.get("role") not in ("admin", "super_admin")),
+            "employers": total_employers,
+            "verified_employers": verified_employers,
+            "active_jobs": active_jobs,
+            "featured_jobs": featured_jobs,
+            "applications": len(store.applications),
+            "resumes": len(store.resumes),
+            "conversations": len(store.conversations),
+            "blocked_ips": len(store.blocked_ips),
+            "digest_subscribers": count_digest_subscribers(),
+        },
+        "services": {
+            "stripe_configured": bool(mon.get("stripe_configured")),
+            "resend_configured": bool(mon.get("resend_configured")),
+            "geo_restriction_enabled": bool(sec.get("geo_restriction_enabled", True)),
+            "maintenance_mode_enabled": bool(mon.get("maintenance_mode_enabled", False)),
+            "digest_enabled": bool(dig.get("digest_enabled", True)),
+            "digest_days": dig.get("digest_days", []),
+        },
     }

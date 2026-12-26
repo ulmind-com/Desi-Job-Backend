@@ -108,7 +108,9 @@ async def read_public_monetization_config(request: Request, response: Response):
     etag_seed = (
         f"moncfg:{public_cfg.get('updated_at')}:{public_cfg.get('job_free_limit')}:{public_cfg.get('job_cooldown_hours')}:"
         f"{public_cfg.get('job_cooldown_unit')}:{public_cfg.get('job_free_refill_limit')}:{public_cfg.get('chat_free_partner_limit')}:"
-        f"{public_cfg.get('allow_job_apply_enabled')}:{public_cfg.get('stripe_enabled')}:{public_cfg.get('stripe_configured')}"
+        f"{public_cfg.get('allow_job_apply_enabled')}:{public_cfg.get('stripe_enabled')}:{public_cfg.get('stripe_configured')}:"
+        f"{public_cfg.get('announcement_bar_enabled')}:{public_cfg.get('announcement_bar_text')}:{public_cfg.get('maintenance_mode_enabled')}:"
+        f"{public_cfg.get('early_applicant_threshold')}:{public_cfg.get('featured_jobs_enabled')}"
     )
     etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:

@@ -95,10 +95,14 @@ async def list_jobs(
 
     resolved_state = resolve_us_state(state) if (state and state.lower() != "all") else None
     expanded_query = await expand_query(q) if (q and q.strip()) else None
+    mon_cfg = get_monetization_config()
+    early_threshold = max(1, int(mon_cfg.get("early_applicant_threshold") or 10))
+    expiry_days = max(0, int(mon_cfg.get("default_job_expiry_days") or 0))
+    featured_enabled = bool(mon_cfg.get("featured_jobs_enabled", True))
+    now_utc = datetime.now(timezone.utc)
 
     cutoff_dt: Optional[datetime] = None
     if posted_within and posted_within.lower() not in ("all", "any", ""):
-        now_utc = datetime.now(timezone.utc)
         pw = posted_within.lower().strip()
         if pw == "24h":
             cutoff_dt = now_utc - timedelta(hours=24)
@@ -113,22 +117,27 @@ async def list_jobs(
         if job.get("status") != "active" or job.get("moderation_status") != "approved":
             continue
 
+        created_dt = None
+        created_raw = job.get("created_at")
+        if isinstance(created_raw, datetime):
+            created_dt = created_raw if created_raw.tzinfo else created_raw.replace(tzinfo=timezone.utc)
+        elif isinstance(created_raw, str) and created_raw:
+            try:
+                parsed_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                created_dt = parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=timezone.utc)
+            except ValueError:
+                created_dt = None
+
+        if expiry_days > 0 and not job.get("is_featured") and created_dt is not None:
+            if (now_utc - created_dt) > timedelta(days=expiry_days):
+                continue
+
         if cutoff_dt is not None:
-            created_raw = job.get("created_at")
-            created_dt = None
-            if isinstance(created_raw, datetime):
-                created_dt = created_raw if created_raw.tzinfo else created_raw.replace(tzinfo=timezone.utc)
-            elif isinstance(created_raw, str) and created_raw:
-                try:
-                    parsed_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                    created_dt = parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=timezone.utc)
-                except ValueError:
-                    created_dt = None
             if created_dt is None or created_dt < cutoff_dt:
                 continue
 
         if early_applicant:
-            if int(job.get("applications_count") or 0) >= 10:
+            if int(job.get("applications_count") or 0) >= early_threshold:
                 continue
 
         rel_score = 0.0
@@ -187,9 +196,13 @@ async def list_jobs(
 
         scored_results.append((rel_score, job))
 
-    # Sort by semantic relevance first (when searching), then newest first
+    # Sort by Featured pin (if enabled), then semantic relevance, then newest first
     scored_results.sort(
-        key=lambda pair: (pair[0], pair[1].get("created_at") or datetime.min.replace(tzinfo=timezone.utc)),
+        key=lambda pair: (
+            1 if (featured_enabled and pair[1].get("is_featured")) else 0,
+            pair[0],
+            pair[1].get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+        ),
         reverse=True,
     )
     results = [pair[1] for pair in scored_results]
@@ -563,6 +576,17 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
             detail="Please sign up and log in with a valid account to post a job.",
         )
 
+    mon_cfg = get_monetization_config()
+    if mon_cfg.get("maintenance_mode_enabled") and user.get("role") not in ("admin", "super_admin"):
+        raise HTTPException(
+            status_code=503,
+            detail=mon_cfg.get("maintenance_message") or "Platform is currently in maintenance mode.",
+        )
+    if mon_cfg.get("employer_kyc_verification_required") and user.get("role") == "employer" and not user_data.get("is_verified"):
+        raise HTTPException(
+            status_code=403,
+            detail="Employer verification is required before publishing jobs. Ask an administrator to verify your account.",
+        )
     auth_cfg = await get_cms_section("auth_signup")
     allow_job_seeker = bool(auth_cfg.get("allow_job_seeker_post_job", True))
     user_role = (user_data.get("role") or user.get("role") or "").strip()
@@ -618,7 +642,11 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
-    dup = await analyze_duplicate_job(req.model_dump(), list(store.jobs.values()))
+    dup = (
+        await analyze_duplicate_job(req.model_dump(), list(store.jobs.values()))
+        if mon_cfg.get("ai_duplicate_job_detector_enabled", True)
+        else {"is_duplicate": False}
+    )
     if dup.get("is_duplicate"):
         raise HTTPException(
             status_code=409,
@@ -632,7 +660,6 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     now = datetime.now(timezone.utc)
-    mon_cfg = get_monetization_config()
     auto_approve = bool(mon_cfg.get("auto_approve_jobs", True))
     
     new_job = req.model_dump()
