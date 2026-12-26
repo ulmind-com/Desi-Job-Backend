@@ -468,6 +468,7 @@
     "scroll_expand_delta_px": 24,
     "scroll_toggle_cooldown_ms": 750,
     "desktop_scroll_collapse_min_overflow_px": 240,
+    "desktop_split_ignore_window_scroll": true,
     "side_gutter_px": 4,
     "max_container_px": 0,
     "split_card_radius_px": 8,
