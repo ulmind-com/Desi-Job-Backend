@@ -639,15 +639,87 @@ def validate_and_touch_session(
     return True, None
 
 
+def _unlink_profiles_for_logout(
+    *,
+    session_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    visitor_id: Optional[str] = None,
+    ip: Optional[str] = None,
+    now_iso: str,
+) -> None:
+    """Clear logged-in identity & mark explicit logoff on matching visitor profiles so Admin drops them from LIVE immediately."""
+    for prof in store.visitor_profiles.values():
+        matched = False
+        if session_id and prof.get("session_id") == session_id:
+            matched = True
+        if visitor_id and prof.get("visitor_id") == visitor_id:
+            matched = True
+        if user_id and prof.get("user_id") == user_id:
+            matched = True
+        if (not session_id and not visitor_id and not user_id) and ip and prof.get("ip") == ip and prof.get("user_id"):
+            matched = True
+        if matched:
+            prof["user_id"] = None
+            prof["user_name"] = None
+            prof["user_email"] = None
+            prof["user_role"] = None
+            prof["session_id"] = None
+            prof["explicit_logged_off_at"] = now_iso
+
+
+def terminate_client_session(
+    *,
+    session_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+    visitor_id: Optional[str] = None,
+    ip: Optional[str] = None,
+    reason: str = "user_logout",
+    terminated_by: str = "client",
+) -> int:
+    """Immediately deactivate matching sessions and unlink visitor profiles on explicit logout."""
+    now = _now()
+    now_iso = now.isoformat()
+    terminated = 0
+
+    for sid, sess in store.sessions.items():
+        if not sess.get("active", False):
+            continue
+        match = False
+        if session_id and sid == session_id:
+            match = True
+        elif visitor_id and sess.get("visitor_id") == visitor_id and (not user_id or sess.get("user_id") == user_id):
+            match = True
+        elif user_id and ip and sess.get("user_id") == user_id and sess.get("ip") == ip:
+            match = True
+        if match:
+            sess["active"] = False
+            sess["terminated_at"] = now_iso
+            sess["terminated_reason"] = reason or "user_logout"
+            sess["terminated_by"] = terminated_by or "client"
+            terminated += 1
+
+    _unlink_profiles_for_logout(
+        session_id=session_id,
+        user_id=user_id,
+        visitor_id=visitor_id,
+        ip=ip,
+        now_iso=now_iso,
+    )
+    store.save_state(immediate=True, scope="telemetry")
+    return terminated
+
+
 def force_logoff_session(session_id: str, admin_email: str = "admin") -> bool:
     sess = store.sessions.get(session_id)
     if not sess:
         return False
     now = _now()
+    now_iso = now.isoformat()
     sess["active"] = False
-    sess["terminated_at"] = now.isoformat()
+    sess["terminated_at"] = now_iso
     sess["terminated_reason"] = "admin_forced_logoff"
     sess["terminated_by"] = admin_email
+    _unlink_profiles_for_logout(session_id=session_id, visitor_id=sess.get("visitor_id"), now_iso=now_iso)
     store.audit_logs.append({
         "id": f"log_{uuid.uuid4().hex[:8]}",
         "admin_email": admin_email,
@@ -657,26 +729,28 @@ def force_logoff_session(session_id: str, admin_email: str = "admin") -> bool:
         "details": f"Force logged off user {sess.get('user_email') or sess.get('user_id')} (IP {sess.get('ip')}).",
         "timestamp": now,
     })
-    store.save_state()
+    store.save_state(immediate=True, scope="telemetry")
     return True
 
 
 def force_logoff_user(user_id: str, admin_email: str = "admin") -> int:
     """Immediately terminate ALL active sessions for a user and invalidate prior JWTs."""
     now = _now()
+    now_iso = now.isoformat()
     terminated = 0
     for sess in store.sessions.values():
         if sess.get("user_id") == user_id and sess.get("active", False):
             sess["active"] = False
-            sess["terminated_at"] = now.isoformat()
+            sess["terminated_at"] = now_iso
             sess["terminated_reason"] = "admin_forced_logoff"
             sess["terminated_by"] = admin_email
             terminated += 1
 
     user = store.users.get(user_id)
     if user:
-        user["force_logout_before"] = now.isoformat()
+        user["force_logout_before"] = now_iso
 
+    _unlink_profiles_for_logout(user_id=user_id, now_iso=now_iso)
     store.audit_logs.append({
         "id": f"log_{uuid.uuid4().hex[:8]}",
         "admin_email": admin_email,
@@ -686,7 +760,7 @@ def force_logoff_user(user_id: str, admin_email: str = "admin") -> int:
         "details": f"Force logged off user {user.get('email') if user else user_id} ({terminated} active sessions).",
         "timestamp": now,
     })
-    store.save_state()
+    store.save_state(immediate=True, scope="telemetry")
     return terminated
 
 
@@ -805,17 +879,29 @@ async def record_telemetry_event(
             "suspicious" if profile["is_suspicious"] else ("bot" if profile["is_bot"] else "human")
         )
 
-    # Link logged-in user + active session
+    # Link currently authenticated user or clear stale identity on unauthenticated requests
     if user_obj:
         profile["user_id"] = user_obj.get("id")
         profile["user_name"] = user_obj.get("name")
         profile["user_email"] = user_obj.get("email")
         profile["user_role"] = user_obj.get("role")
+        profile["explicit_logged_off_at"] = None
+    else:
+        profile["user_id"] = None
+        profile["user_name"] = None
+        profile["user_email"] = None
+        profile["user_role"] = None
+        profile["session_id"] = None
     if sid:
         profile["session_id"] = sid
         sess = store.sessions.get(sid)
         if sess and not sess.get("visitor_id"):
             sess["visitor_id"] = visitor_key
+    elif event_type != "heartbeat" and source == "frontend":
+        # A genuine fresh frontend page view clears an old explicit_logged_off override only after user is unlinked above
+        logged_off_dt = _parse_dt(profile.get("explicit_logged_off_at"))
+        if logged_off_dt and (now - logged_off_dt).total_seconds() > 3:
+            profile["explicit_logged_off_at"] = None
 
     profile["request_count"] = int(profile.get("request_count", 0)) + 1
 
@@ -1409,10 +1495,15 @@ def build_admin_traffic_intelligence(
 
     for prof in store.visitor_profiles.values():
         last_dt = _parse_dt(prof.get("last_seen_at"))
+        logged_off_dt = _parse_dt(prof.get("explicit_logged_off_at"))
+        explicitly_logged_off = bool(
+            logged_off_dt and (not last_dt or logged_off_dt >= last_dt or (last_dt - logged_off_dt).total_seconds() <= 15)
+        )
         seconds_ago = max(0, int((now - last_dt).total_seconds())) if last_dt else 999999
-        is_live = seconds_ago <= LIVE_WINDOW_SECONDS
+        is_live = (not explicitly_logged_off) and (seconds_ago <= LIVE_WINDOW_SECONDS)
         status = (
-            "active_now" if seconds_ago <= RECENT_ACTIVE_SECONDS
+            "offline" if explicitly_logged_off
+            else "active_now" if seconds_ago <= RECENT_ACTIVE_SECONDS
             else "live" if is_live
             else "idle" if seconds_ago <= 1800
             else "offline"

@@ -32,6 +32,7 @@ from app.services.telemetry_service import (
     create_user_session,
     extract_client_ip,
     record_failed_auth,
+    terminate_client_session,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -598,22 +599,25 @@ async def change_admin_password(
 
 class LogoutRequest(BaseModel):
     reason: str = "user_logout"
+    visitor_id: Optional[str] = None
 
 
 @router.post("/logout")
 async def logout_session(
+    request: Request,
     req: LogoutRequest = LogoutRequest(),
     payload: Optional[dict] = Depends(get_optional_user_payload),
 ):
-    """Explicitly terminate current server-side session and return dynamic post-logout refresh policy."""
-    if payload and payload.get("sid"):
-        sess = store.sessions.get(payload["sid"])
-        if sess and sess.get("active"):
-            sess["active"] = False
-            sess["terminated_at"] = datetime.now(timezone.utc).isoformat()
-            sess["terminated_reason"] = req.reason or "user_logout"
-            sess["terminated_by"] = "client"
-            store.save_state()
+    """Explicitly terminate current server-side session & clear LIVE presence immediately."""
+    visitor_id = (req.visitor_id or request.headers.get("x-visitor-id") or "").strip() or None
+    terminate_client_session(
+        session_id=payload.get("sid") if payload else None,
+        user_id=payload.get("sub") if payload else None,
+        visitor_id=visitor_id,
+        ip=extract_client_ip(request),
+        reason=req.reason or "user_logout",
+        terminated_by="client",
+    )
     auth_cfg = await get_cms_section("auth_signup")
     return {
         "ok": True,
