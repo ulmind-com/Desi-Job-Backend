@@ -242,6 +242,10 @@ def _default_monetization_config() -> Dict[str, Any]:
         "job_post_cooldown_minutes": 3,
         "job_description_min_words": 7,
         "job_description_min_chars": 50,
+        "auto_approve_jobs": True,
+        "email_notifications_enabled": True,
+        "resend_from_email": settings.RESEND_FROM_EMAIL,
+        "resend_api_key": "",
         "updated_at": None,
         "updated_by": None,
     }

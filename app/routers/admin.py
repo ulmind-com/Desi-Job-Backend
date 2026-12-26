@@ -1525,6 +1525,10 @@ class MonetizationConfigUpdateRequest(BaseModel):
     job_post_cooldown_minutes: Optional[int] = None
     job_description_min_words: Optional[int] = None
     job_description_min_chars: Optional[int] = None
+    auto_approve_jobs: Optional[bool] = None
+    email_notifications_enabled: Optional[bool] = None
+    resend_from_email: Optional[str] = None
+    resend_api_key: Optional[str] = None
 
 
 class DigestConfigUpdateRequest(BaseModel):
@@ -1584,6 +1588,34 @@ async def admin_run_digest_now(admin: dict = Depends(require_admin)):
     cfg = get_digest_config()
     cfg["subscriber_count"] = count_digest_subscribers()
     return {"ok": True, "result": result, "digest_config": cfg}
+
+
+class AdminTestEmailRequest(BaseModel):
+    to_email: EmailStr
+
+
+@router.post("/email/test")
+async def admin_send_test_email(
+    req: AdminTestEmailRequest,
+    admin: dict = Depends(require_admin),
+):
+    """Send a diagnostic test email using the active Resend API & sender settings."""
+    res = await send_email(
+        to=str(req.to_email),
+        subject="Desi Jobs Admin — Live Email Delivery Verification",
+        html=(
+            "<div style='font-family:sans-serif;padding:20px;'>"
+            "<h3 style='color:#17324D;'>Desi Jobs Email Delivery Verified</h3>"
+            "<p>Your transactional email &amp; 3x weekly digest pipeline is active and configured correctly.</p>"
+            "</div>"
+        ),
+    )
+    if not res.get("sent"):
+        raise HTTPException(
+            status_code=502,
+            detail=f"Email delivery failed: {res.get('reason') or res.get('error') or 'Check Resend API key'}",
+        )
+    return {"ok": True, "to": str(req.to_email), "id": res.get("id")}
 
 
 @router.get("/payments")

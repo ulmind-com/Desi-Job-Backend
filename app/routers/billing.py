@@ -101,7 +101,9 @@ def _require_stripe_secret() -> str:
 async def read_public_monetization_config(request: Request, response: Response):
     cfg = get_monetization_config()
     public_cfg = {
-        k: v for k, v in cfg.items() if k not in ("stripe_secret_masked", "stripe_webhook_masked")
+        k: v
+        for k, v in cfg.items()
+        if k not in ("stripe_secret_masked", "stripe_webhook_masked", "resend_key_masked")
     }
     etag_seed = (
         f"moncfg:{public_cfg.get('updated_at')}:{public_cfg.get('job_free_limit')}:{public_cfg.get('job_cooldown_hours')}:"

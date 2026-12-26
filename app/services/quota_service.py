@@ -92,6 +92,22 @@ def get_effective_stripe_webhook_secret() -> str:
     return (settings.STRIPE_WEBHOOK_SECRET or "").strip()
 
 
+def get_effective_resend_api_key() -> str:
+    raw_cfg = getattr(store, "monetization_config", None) or {}
+    if raw_cfg.get("email_notifications_enabled") is False:
+        return ""
+    admin_rk = str(raw_cfg.get("resend_api_key") or "").strip()
+    if admin_rk:
+        return admin_rk
+    return (settings.RESEND_API_KEY or "").strip()
+
+
+def get_effective_resend_from_email() -> str:
+    raw_cfg = getattr(store, "monetization_config", None) or {}
+    custom_from = str(raw_cfg.get("resend_from_email") or "").strip()
+    return custom_from or settings.RESEND_FROM_EMAIL
+
+
 def get_monetization_config() -> Dict[str, Any]:
     """Return normalized backend monetization & platform policy settings (zero raw secrets exposed)."""
     base = _default_monetization_config()
@@ -115,6 +131,10 @@ def get_monetization_config() -> Dict[str, Any]:
     admin_wh = str(raw.get("stripe_webhook_secret") or "").strip()
     env_wh = (settings.STRIPE_WEBHOOK_SECRET or "").strip()
     effective_wh = admin_wh or env_wh
+    admin_rk = str(raw.get("resend_api_key") or "").strip()
+    env_rk = (settings.RESEND_API_KEY or "").strip()
+    effective_rk = admin_rk or env_rk
+    email_enabled = bool(merged.get("email_notifications_enabled", True))
     stripe_enabled = bool(merged.get("stripe_enabled", True))
     stripe_source = "admin" if admin_sk.startswith("sk_") else ("env" if env_sk.startswith("sk_") else "none")
     auth_cms = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
@@ -205,6 +225,11 @@ def get_monetization_config() -> Dict[str, Any]:
                 else post_cms.get("job_description_min_chars", 50)
             ),
         ),
+        "auto_approve_jobs": bool(merged.get("auto_approve_jobs", True)),
+        "email_notifications_enabled": email_enabled,
+        "resend_from_email": str(merged.get("resend_from_email") or settings.RESEND_FROM_EMAIL),
+        "resend_configured": bool(email_enabled and effective_rk),
+        "resend_key_masked": _mask_secret(effective_rk),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -247,6 +272,9 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "job_post_cooldown_minutes",
         "job_description_min_words",
         "job_description_min_chars",
+        "auto_approve_jobs",
+        "email_notifications_enabled",
+        "resend_from_email",
     ):
         if k in updates and updates[k] is not None:
             raw_stored[k] = updates[k]
@@ -265,6 +293,10 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         raw_stored["stripe_webhook_secret"] = new_wh
     elif updates.get("clear_stripe_webhook_secret") is True:
         raw_stored["stripe_webhook_secret"] = ""
+
+    new_rk = str(updates.get("resend_api_key") or "").strip()
+    if new_rk and "••••" not in new_rk:
+        raw_stored["resend_api_key"] = new_rk
 
     # Preserve existing digest_policy if present
     if isinstance(raw_stored.get("digest_policy"), dict):

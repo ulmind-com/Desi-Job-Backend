@@ -632,6 +632,8 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     now = datetime.now(timezone.utc)
+    mon_cfg = get_monetization_config()
+    auto_approve = bool(mon_cfg.get("auto_approve_jobs", True))
     
     new_job = req.model_dump()
     new_job.update({
@@ -641,8 +643,8 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
         "id": job_id,
         "employer_id": user_id,
         "employer_name": user_data.get("name", user.get("name", "Employer")),
-        "status": "active",
-        "moderation_status": "approved",  # auto-approved or configurable
+        "status": "active" if auto_approve else "pending",
+        "moderation_status": "approved" if auto_approve else "pending",
         "applications_count": 0,
         "views_count": 0,
         "created_at": now,

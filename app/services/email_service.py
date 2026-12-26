@@ -15,18 +15,20 @@ async def send_email(
     html: str,
     reply_to: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Send a simple transactional email via Resend using noreply@hireadesi.com."""
-    api_key = (settings.RESEND_API_KEY or "").strip()
+    """Send a simple transactional email via Resend using Admin-configured or default sender."""
+    from app.services.quota_service import get_effective_resend_api_key, get_effective_resend_from_email
+
+    api_key = get_effective_resend_api_key()
     if not api_key:
-        logger.warning("Resend API key is not configured; skipping email to %s", to)
-        return {"sent": False, "reason": "RESEND_API_KEY missing"}
+        logger.warning("Resend API key is not configured or email alerts paused; skipping email to %s", to)
+        return {"sent": False, "reason": "RESEND_API_KEY missing or emails paused"}
 
     recipients = [to] if isinstance(to, str) else [r for r in to if r]
     if not recipients:
         return {"sent": False, "reason": "No recipients provided"}
 
     payload: Dict[str, Any] = {
-        "from": settings.RESEND_FROM_EMAIL,
+        "from": get_effective_resend_from_email(),
         "to": recipients,
         "subject": subject,
         "html": html,
