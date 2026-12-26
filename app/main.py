@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import os
@@ -44,10 +45,17 @@ async def lifespan(app: FastAPI):
     await db_manager.connect()
     from app.services.seed_service import store
     await store.load_from_mongo()
+    from app.services.digest_service import digest_scheduler_loop
+    digest_task = asyncio.create_task(digest_scheduler_loop())
     
     yield
     
     logger.info("Shutting down Desi Jobs Backend...")
+    digest_task.cancel()
+    try:
+        await digest_task
+    except asyncio.CancelledError:
+        pass
     await store.flush_pending_syncs()
     await db_manager.close()
 

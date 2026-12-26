@@ -22,6 +22,19 @@ router = APIRouter(prefix="/applications", tags=["Applications"])
 async def submit_application(req: ApplicationCreate, user: dict = Depends(require_auth)):
     user_id = user.get("sub")
     user_role = user.get("role") or "job_seeker"
+    mon_cfg = get_monetization_config()
+
+    if not mon_cfg.get("allow_job_apply_enabled", True):
+        raise HTTPException(
+            status_code=403,
+            detail="Job applications are temporarily paused by the Administrator.",
+        )
+
+    if user_role == "employer" and not mon_cfg.get("allow_employer_apply_jobs", True):
+        raise HTTPException(
+            status_code=403,
+            detail="Employer accounts must switch to Job Seeker mode before applying for jobs.",
+        )
 
     # Check if job exists and is active
     job = store.jobs.get(req.job_id)
@@ -41,7 +54,6 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
         job=job,
     )
     if not allowed:
-        mon_cfg = get_monetization_config()
         limit_n = mon_cfg["job_free_limit"]
         cooldown_lbl = mon_cfg.get("job_cooldown_label") or f"{mon_cfg['job_cooldown_hours']} hours"
         price_n = mon_cfg["job_unlock_price_usd"]

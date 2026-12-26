@@ -2,8 +2,9 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, HTTPException, Depends, Query, status
+from pydantic import BaseModel
 from app.schemas.user import UserUpdateRequest, UserDashboardStats
-from app.core.security import get_current_user_payload
+from app.core.security import get_current_user_payload, get_optional_user_payload
 from app.core.validators import (
     is_valid_location,
     validate_full_name,
@@ -11,6 +12,7 @@ from app.core.validators import (
     validate_phone,
 )
 from app.routers.locations import resolve_us_state
+from app.services.digest_service import ensure_user_subscriptions
 from app.services.quota_service import (
     get_candidate_quota_status,
     get_monetization_config,
@@ -408,22 +410,106 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
     }
 
 
+class EmailSubscriptionUpdateRequest(BaseModel):
+    job_alerts: Optional[bool] = None
+    weekly_digest: Optional[bool] = None
+    product_updates: Optional[bool] = None
+    marketing_announcements: Optional[bool] = None
+
+
+@router.get("/me/subscriptions")
+async def get_my_email_subscriptions(payload: dict = Depends(get_current_user_payload)):
+    user_id = payload.get("sub")
+    user = store.users.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return ensure_user_subscriptions(user)
+
+
+@router.put("/me/subscriptions")
+async def update_my_email_subscriptions(
+    req: EmailSubscriptionUpdateRequest,
+    payload: dict = Depends(get_current_user_payload),
+):
+    user_id = payload.get("sub")
+    user = store.users.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    subs = dict(ensure_user_subscriptions(user))
+    for k in ("job_alerts", "weekly_digest", "product_updates", "marketing_announcements"):
+        val = getattr(req, k)
+        if val is not None:
+            subs[k] = bool(val)
+    if any(subs.get(k) for k in ("job_alerts", "weekly_digest", "product_updates", "marketing_announcements")):
+        subs["unsubscribed_at"] = None
+    else:
+        subs["unsubscribed_at"] = datetime.now(timezone.utc).isoformat()
+    user["email_subscriptions"] = subs
+    user["updated_at"] = datetime.now(timezone.utc)
+    store.save_state(immediate=False, scope="core")
+    return subs
+
+
 @router.get("/{user_id}")
-async def get_user_public_profile(user_id: str):
+async def get_user_public_profile(
+    user_id: str,
+    viewer: Optional[dict] = Depends(get_optional_user_payload),
+):
     user = store.users.get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     posted_count = sum(1 for j in store.jobs.values() if j.get("employer_id") == user_id)
-    res_count = sum(1 for r in store.resumes.values() if r.get("user_id") == user_id)
+    user_resumes = [r for r in store.resumes.values() if r.get("user_id") == user_id]
+    user_resumes.sort(
+        key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""),
+        reverse=True,
+    )
+    latest_resume = user_resumes[0] if user_resumes else None
+    res_data = (latest_resume or {}).get("data") or {}
+
+    viewer_id = str(viewer.get("sub") or "") if viewer else ""
+    viewer_user = store.users.get(viewer_id) or {} if viewer_id else {}
+    viewer_role = str(viewer.get("role") or viewer_user.get("role") or "") if viewer else ""
+    viewer_roles = set(viewer_user.get("roles") or [])
+    is_owner = bool(viewer_id and viewer_id == user_id)
+    is_admin = viewer_role in ("admin", "super_admin")
+    is_employer_viewer = is_admin or viewer_role == "employer" or "employer" in viewer_roles
+
+    mon_cfg = get_monetization_config()
+    unlocked_by_employer = False
+    cand_monetization = None
+    if is_employer_viewer and not is_owner:
+        cand_quota = get_candidate_quota_status(viewer_id)
+        cand_monetization = cand_quota
+        unlocked_ids = set(cand_quota.get("unlocked_candidate_ids") or [])
+        applied_to_viewer_job = any(
+            a.get("user_id") == user_id
+            and (store.jobs.get(a.get("job_id") or "") or {}).get("employer_id") == viewer_id
+            for a in store.applications.values()
+        )
+        unlocked_by_employer = (
+            bool(mon_cfg.get("candidate_contact_free_visible", False))
+            or is_admin
+            or (user_id in unlocked_ids)
+            or applied_to_viewer_job
+        )
+
+    contact_unlocked = is_owner or unlocked_by_employer
+    combined_skills = list(
+        dict.fromkeys([*(user.get("skills") or []), *(res_data.get("skills") or [])])
+    )
+    apps_count = sum(1 for a in store.applications.values() if a.get("user_id") == user_id)
+
     return {
         "id": user["id"],
         "name": user["name"],
         "role": user.get("role", "job_seeker"),
+        "roles": user.get("roles") or [user.get("role", "job_seeker")],
         "headline": user.get("headline"),
         "location": user.get("location"),
         "preferred_location": user.get("preferred_location"),
-        "about": user.get("about"),
-        "skills": user.get("skills", []),
+        "about": user.get("about") or res_data.get("professional_summary"),
+        "skills": combined_skills,
         "avatar_url": user.get("avatar_url"),
         "banner_url": user.get("banner_url"),
         "pronouns": user.get("pronouns"),
@@ -434,6 +520,21 @@ async def get_user_public_profile(user_id: str):
         "languages": user.get("languages") or ["English"],
         "is_verified": bool(user.get("is_verified", False)),
         "posted_jobs_count": posted_count,
-        "resumes_count": res_count,
+        "resumes_count": len(user_resumes),
+        "applications_count": apps_count,
+        # Full job-seeker resume details visible to hiring managers & owner
+        "resume_summary": res_data.get("professional_summary") or "",
+        "work_experience": res_data.get("work_experience") or res_data.get("experience") or [],
+        "education": res_data.get("education") or [],
+        "certifications": res_data.get("certifications") or [],
+        "has_resume": bool(latest_resume),
+        # Gated contact fields (respects backend candidate contact visibility & unlock quota)
+        "phone": (user.get("phone") or res_data.get("phone") or "") if contact_unlocked else "",
+        "email": (user.get("email") or res_data.get("email") or "") if contact_unlocked else "",
+        "has_phone": bool((user.get("phone") or res_data.get("phone") or "").strip()),
+        "has_email": bool((user.get("email") or res_data.get("email") or "").strip()),
+        "contact_unlocked": contact_unlocked,
+        "can_unlock_contact": bool(is_employer_viewer and not is_owner and not contact_unlocked),
+        "candidate_quota": cand_monetization,
         "created_at": user.get("created_at"),
     }

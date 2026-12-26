@@ -24,6 +24,7 @@ from app.core.validators import (
 )
 from app.core.config import settings
 from app.services.seed_service import store
+from app.services.digest_service import ensure_user_subscriptions
 from app.services.email_service import send_welcome_email
 from app.routers.locations import resolve_us_location_from_request
 from app.routers.content import get_cms_section
@@ -76,6 +77,7 @@ def _user_auth_payload(user: dict) -> dict:
         "phone": user.get("phone"),
         "location": user.get("location"),
         "preferred_location": user.get("preferred_location"),
+        "email_subscriptions": ensure_user_subscriptions(user) if user.get("role") not in ("admin", "super_admin") else None,
         "created_at": user.get("created_at"),
         "updated_at": user.get("updated_at"),
     }
@@ -126,6 +128,7 @@ async def register(req: RegisterRequest, request: Request):
         "created_at": now,
         "updated_at": now
     }
+    ensure_user_subscriptions(new_user)
     store.users[user_id] = new_user
     store.save_state()
     send_welcome_email(new_user["email"], new_user["name"], new_user["role"])
@@ -446,6 +449,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "created_at": now,
             "updated_at": now
         }
+        ensure_user_subscriptions(user)
         store.users[user_id] = user
         store.save_state()
         send_welcome_email(user["email"], user["name"], user["role"])

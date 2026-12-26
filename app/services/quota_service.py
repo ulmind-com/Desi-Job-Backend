@@ -64,8 +64,36 @@ def _normalize_cooldown(
     }
 
 
+def _mask_secret(value: str) -> str:
+    clean = (value or "").strip()
+    if len(clean) <= 10:
+        return "••••" if clean else ""
+    return f"{clean[:7]}••••{clean[-4:]}"
+
+
+def get_effective_stripe_secret() -> str:
+    raw_cfg = getattr(store, "monetization_config", None) or {}
+    if raw_cfg.get("stripe_enabled") is False:
+        return ""
+    admin_key = str(raw_cfg.get("stripe_secret_key") or "").strip()
+    if admin_key.startswith("sk_"):
+        return admin_key
+    env_key = (settings.STRIPE_SECRET_KEY or "").strip()
+    return env_key if env_key.startswith("sk_") else ""
+
+
+def get_effective_stripe_webhook_secret() -> str:
+    raw_cfg = getattr(store, "monetization_config", None) or {}
+    if raw_cfg.get("stripe_enabled") is False:
+        return ""
+    admin_wh = str(raw_cfg.get("stripe_webhook_secret") or "").strip()
+    if admin_wh:
+        return admin_wh
+    return (settings.STRIPE_WEBHOOK_SECRET or "").strip()
+
+
 def get_monetization_config() -> Dict[str, Any]:
-    """Return normalized backend monetization settings (zero hardcoding)."""
+    """Return normalized backend monetization & platform policy settings (zero raw secrets exposed)."""
     base = _default_monetization_config()
     raw = getattr(store, "monetization_config", None) or {}
     merged = {**base, **raw}
@@ -81,6 +109,17 @@ def get_monetization_config() -> Dict[str, Any]:
         merged.get("candidate_cooldown_hours"),
         default_hours=base.get("candidate_cooldown_hours", 0),
     )
+    admin_sk = str(raw.get("stripe_secret_key") or "").strip()
+    env_sk = (settings.STRIPE_SECRET_KEY or "").strip()
+    effective_sk = admin_sk if admin_sk.startswith("sk_") else (env_sk if env_sk.startswith("sk_") else "")
+    admin_wh = str(raw.get("stripe_webhook_secret") or "").strip()
+    env_wh = (settings.STRIPE_WEBHOOK_SECRET or "").strip()
+    effective_wh = admin_wh or env_wh
+    stripe_enabled = bool(merged.get("stripe_enabled", True))
+    stripe_source = "admin" if admin_sk.startswith("sk_") else ("env" if env_sk.startswith("sk_") else "none")
+    auth_cms = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
+    post_cms = (getattr(store, "site_content", None) or {}).get("post_job") or {}
+
     return {
         "job_contact_free_visible": bool(merged.get("job_contact_free_visible", True)),
         "job_view_quota_enabled": bool(merged.get("job_view_quota_enabled", True)),
@@ -106,13 +145,74 @@ def get_monetization_config() -> Dict[str, Any]:
         "chat_free_partner_limit": max(1, int(merged.get("chat_free_partner_limit") or base.get("chat_free_partner_limit", 10))),
         "chat_unlock_price_usd": max(0.5, float(merged.get("chat_unlock_price_usd") or base.get("chat_unlock_price_usd", 10.0))),
         "chat_paid_unlock_enabled": bool(merged.get("chat_paid_unlock_enabled", base.get("chat_paid_unlock_enabled", True))),
+        # Payment gateway status (safe masked representation)
+        "stripe_enabled": stripe_enabled,
+        "stripe_configured": bool(stripe_enabled and effective_sk.startswith("sk_")),
+        "stripe_mode": str(merged.get("stripe_mode") or ("live" if effective_sk.startswith("sk_live_") else "test")),
+        "stripe_publishable_key": str(merged.get("stripe_publishable_key") or ""),
+        "stripe_secret_masked": _mask_secret(effective_sk),
+        "stripe_webhook_configured": bool(stripe_enabled and effective_wh),
+        "stripe_webhook_masked": _mask_secret(effective_wh),
+        "stripe_source": stripe_source,
+        # Job Apply, Role Popup & Anti-Spam Admin Policies (synced with CMS)
+        "allow_job_apply_enabled": bool(merged.get("allow_job_apply_enabled", True)),
+        "allow_employer_apply_jobs": bool(
+            merged.get("allow_employer_apply_jobs")
+            if "allow_employer_apply_jobs" in raw
+            else auth_cms.get("allow_employer_apply_jobs", True)
+        ),
+        "allow_job_seeker_post_job": bool(
+            merged.get("allow_job_seeker_post_job")
+            if "allow_job_seeker_post_job" in raw
+            else auth_cms.get("allow_job_seeker_post_job", True)
+        ),
+        "allow_dual_role_mode": bool(
+            merged.get("allow_dual_role_mode")
+            if "allow_dual_role_mode" in raw
+            else auth_cms.get("allow_dual_role_mode", True)
+        ),
+        "force_role_popup_on_login": bool(
+            merged.get("force_role_popup_on_login")
+            if "force_role_popup_on_login" in raw
+            else auth_cms.get("force_role_popup_on_login", True)
+        ),
+        "force_role_popup_on_signup": bool(
+            merged.get("force_role_popup_on_signup")
+            if "force_role_popup_on_signup" in raw
+            else auth_cms.get("force_role_popup_on_signup", True)
+        ),
+        "job_post_cooldown_minutes": max(
+            0,
+            int(
+                merged.get("job_post_cooldown_minutes")
+                if "job_post_cooldown_minutes" in raw and merged.get("job_post_cooldown_minutes") is not None
+                else post_cms.get("job_post_cooldown_minutes", 3)
+            ),
+        ),
+        "job_description_min_words": max(
+            1,
+            int(
+                merged.get("job_description_min_words")
+                if "job_description_min_words" in raw and merged.get("job_description_min_words") is not None
+                else post_cms.get("job_description_min_words", 7)
+            ),
+        ),
+        "job_description_min_chars": max(
+            10,
+            int(
+                merged.get("job_description_min_chars")
+                if "job_description_min_chars" in raw and merged.get("job_description_min_chars") is not None
+                else post_cms.get("job_description_min_chars", 50)
+            ),
+        ),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
 
 
 def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admin") -> Dict[str, Any]:
-    """Persist monetization & contact visibility policy from Admin panel."""
+    """Persist monetization, payment gateway & portal policy settings from Admin panel."""
+    raw_stored = dict(getattr(store, "monetization_config", None) or _default_monetization_config())
     cur = get_monetization_config()
     for k in (
         "job_contact_free_visible",
@@ -135,9 +235,40 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "chat_free_partner_limit",
         "chat_unlock_price_usd",
         "chat_paid_unlock_enabled",
+        "stripe_enabled",
+        "stripe_mode",
+        "stripe_publishable_key",
+        "allow_job_apply_enabled",
+        "allow_employer_apply_jobs",
+        "allow_job_seeker_post_job",
+        "allow_dual_role_mode",
+        "force_role_popup_on_login",
+        "force_role_popup_on_signup",
+        "job_post_cooldown_minutes",
+        "job_description_min_words",
+        "job_description_min_chars",
     ):
         if k in updates and updates[k] is not None:
+            raw_stored[k] = updates[k]
             cur[k] = updates[k]
+
+    # Store secrets ONLY when a real new value (non-masked) is explicitly supplied
+    new_sk = str(updates.get("stripe_secret_key") or "").strip()
+    if new_sk and "••••" not in new_sk:
+        raw_stored["stripe_secret_key"] = new_sk
+        raw_stored["stripe_mode"] = "live" if new_sk.startswith("sk_live_") else "test"
+    elif updates.get("clear_stripe_secret") is True:
+        raw_stored["stripe_secret_key"] = ""
+
+    new_wh = str(updates.get("stripe_webhook_secret") or "").strip()
+    if new_wh and "••••" not in new_wh:
+        raw_stored["stripe_webhook_secret"] = new_wh
+    elif updates.get("clear_stripe_webhook_secret") is True:
+        raw_stored["stripe_webhook_secret"] = ""
+
+    # Preserve existing digest_policy if present
+    if isinstance(raw_stored.get("digest_policy"), dict):
+        pass
 
     # Recompute normalized job & candidate cooldowns cleanly whether caller passed unit+value or hours
     has_job_uv = updates.get("job_cooldown_unit") is not None or updates.get("job_cooldown_value") is not None
@@ -147,9 +278,9 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         cur.get("job_cooldown_hours"),
         default_hours=24,
     )
-    cur["job_cooldown_hours"] = job_cd["hours"]
-    cur["job_cooldown_value"] = job_cd["value"]
-    cur["job_cooldown_unit"] = job_cd["unit"]
+    raw_stored["job_cooldown_hours"] = job_cd["hours"]
+    raw_stored["job_cooldown_value"] = job_cd["value"]
+    raw_stored["job_cooldown_unit"] = job_cd["unit"]
 
     has_cand_uv = updates.get("candidate_cooldown_unit") is not None or updates.get("candidate_cooldown_value") is not None
     cand_cd = _normalize_cooldown(
@@ -158,13 +289,37 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         cur.get("candidate_cooldown_hours"),
         default_hours=0,
     )
-    cur["candidate_cooldown_hours"] = cand_cd["hours"]
-    cur["candidate_cooldown_value"] = cand_cd["value"]
-    cur["candidate_cooldown_unit"] = cand_cd["unit"]
+    raw_stored["candidate_cooldown_hours"] = cand_cd["hours"]
+    raw_stored["candidate_cooldown_value"] = cand_cd["value"]
+    raw_stored["candidate_cooldown_unit"] = cand_cd["unit"]
 
-    cur["updated_at"] = datetime.now(timezone.utc).isoformat()
-    cur["updated_by"] = admin_email
-    store.monetization_config = cur
+    # Sync overlapping role/apply/anti-spam rules into site_content so frontend /content reflects them live
+    if not isinstance(getattr(store, "site_content", None), dict):
+        store.site_content = {}
+    auth_cms = dict(store.site_content.get("auth_signup") or {})
+    for ak in (
+        "allow_employer_apply_jobs",
+        "allow_job_seeker_post_job",
+        "allow_dual_role_mode",
+        "force_role_popup_on_login",
+        "force_role_popup_on_signup",
+    ):
+        if ak in updates and updates[ak] is not None:
+            auth_cms[ak] = bool(updates[ak])
+    if auth_cms:
+        store.site_content["auth_signup"] = auth_cms
+
+    post_cms = dict(store.site_content.get("post_job") or {})
+    for pk in ("job_post_cooldown_minutes", "job_description_min_words", "job_description_min_chars"):
+        if pk in updates and updates[pk] is not None:
+            post_cms[pk] = int(updates[pk])
+    if post_cms:
+        store.site_content["post_job"] = post_cms
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    raw_stored["updated_at"] = now_iso
+    raw_stored["updated_by"] = admin_email
+    store.monetization_config = raw_stored
     store.audit_logs.append({
         "id": f"mon_{int(datetime.now(timezone.utc).timestamp())}",
         "admin_email": admin_email,
@@ -172,8 +327,9 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "resource_type": "SETTINGS",
         "resource_id": "monetization_config",
         "details": (
-            f"CandidateContactFree={cur['candidate_contact_free_visible']} (limit={cur['candidate_free_contact_limit']}, cd={cand_cd['label']}), "
-            f"JobContactFree={cur['job_contact_free_visible']}, JobLimit={cur['job_free_limit']}, JobCooldown={job_cd['label']}"
+            f"CandidateContactFree={raw_stored.get('candidate_contact_free_visible')} (limit={raw_stored.get('candidate_free_contact_limit')}), "
+            f"JobLimit={raw_stored.get('job_free_limit')}, ApplyEnabled={raw_stored.get('allow_job_apply_enabled')}, "
+            f"StripeEnabled={raw_stored.get('stripe_enabled')}"
         ),
         "timestamp": datetime.now(timezone.utc),
     })
@@ -310,7 +466,7 @@ def get_candidate_quota_status(user_id: str) -> Dict[str, Any]:
         "seconds_remaining": seconds_remaining,
         "is_locked": (not cfg["candidate_contact_free_visible"]) and credits_remaining <= 0,
         "total_paid_unlocks": int(cq.get("total_paid_unlocks", 0)),
-        "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+        "stripe_configured": bool(get_effective_stripe_secret()),
     }
 
 
@@ -395,7 +551,7 @@ def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
             "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
             "is_locked": False,
             "total_paid_unlocks": 0,
-            "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+            "stripe_configured": bool(get_effective_stripe_secret()),
         }
     chq = ensure_chat_quota_record(user)
     total_paid = int(chq.get("total_paid_unlocks", 0))
@@ -413,7 +569,7 @@ def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
         "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
         "is_locked": cfg["chat_partner_quota_enabled"] and credits_remaining <= 0,
         "total_paid_unlocks": total_paid,
-        "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+        "stripe_configured": bool(get_effective_stripe_secret()),
     }
 
 
@@ -585,7 +741,7 @@ def build_quota_payload(user: Dict[str, Any]) -> Dict[str, Any]:
         "job_contact_free_visible": cfg["job_contact_free_visible"],
         "candidate_contact_free_visible": cfg["candidate_contact_free_visible"],
         "total_paid_unlocks": int(q.get("total_paid_unlocks", 0)),
-        "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+        "stripe_configured": bool(get_effective_stripe_secret()),
     }
 
 
@@ -626,7 +782,7 @@ def get_quota_status(user_id: str) -> Dict[str, Any]:
             "job_contact_free_visible": cfg["job_contact_free_visible"],
             "candidate_contact_free_visible": cfg["candidate_contact_free_visible"],
             "total_paid_unlocks": 0,
-            "stripe_configured": bool((settings.STRIPE_SECRET_KEY or "").strip().startswith("sk_")),
+            "stripe_configured": bool(get_effective_stripe_secret()),
         }
     return build_quota_payload(user)
 

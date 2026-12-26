@@ -16,6 +16,8 @@ from app.services.quota_service import (
     check_or_unlock_page,
     get_candidate_quota_status,
     get_chat_quota_status,
+    get_effective_stripe_secret,
+    get_effective_stripe_webhook_secret,
     get_monetization_config,
     get_quota_status,
     grant_paid_batch,
@@ -80,11 +82,17 @@ def _sanitize_return_path(path: str) -> str:
 
 
 def _require_stripe_secret() -> str:
-    key = (settings.STRIPE_SECRET_KEY or "").strip()
+    cfg = get_monetization_config()
+    if not cfg.get("stripe_enabled", True):
+        raise HTTPException(
+            status_code=503,
+            detail="Online Stripe payments are currently disabled by Administrator policy.",
+        )
+    key = get_effective_stripe_secret()
     if not key.startswith("sk_"):
         raise HTTPException(
             status_code=503,
-            detail="Stripe Secret Key (sk_live_... or sk_test_...) is not configured yet on the server.",
+            detail="Stripe Secret Key (sk_live_... or sk_test_...) is not configured yet in Admin Settings.",
         )
     return key
 
@@ -92,15 +100,19 @@ def _require_stripe_secret() -> str:
 @router.get("/monetization-config")
 async def read_public_monetization_config(request: Request, response: Response):
     cfg = get_monetization_config()
+    public_cfg = {
+        k: v for k, v in cfg.items() if k not in ("stripe_secret_masked", "stripe_webhook_masked")
+    }
     etag_seed = (
-        f"moncfg:{cfg.get('updated_at')}:{cfg.get('job_free_limit')}:{cfg.get('job_cooldown_hours')}:"
-        f"{cfg.get('job_cooldown_unit')}:{cfg.get('job_free_refill_limit')}:{cfg.get('chat_free_partner_limit')}"
+        f"moncfg:{public_cfg.get('updated_at')}:{public_cfg.get('job_free_limit')}:{public_cfg.get('job_cooldown_hours')}:"
+        f"{public_cfg.get('job_cooldown_unit')}:{public_cfg.get('job_free_refill_limit')}:{public_cfg.get('chat_free_partner_limit')}:"
+        f"{public_cfg.get('allow_job_apply_enabled')}:{public_cfg.get('stripe_enabled')}:{public_cfg.get('stripe_configured')}"
     )
     etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
-    return cfg
+    return public_cfg
 
 
 @router.get("/quota")
@@ -311,7 +323,7 @@ def _verify_stripe_signature(payload: bytes, sig_header: str, secret: str) -> bo
 
 @router.post("/webhook")
 async def stripe_webhook(request: Request):
-    webhook_secret = (settings.STRIPE_WEBHOOK_SECRET or "").strip()
+    webhook_secret = get_effective_stripe_webhook_secret()
     if not webhook_secret:
         raise HTTPException(status_code=503, detail="Stripe webhook secret is not configured")
 

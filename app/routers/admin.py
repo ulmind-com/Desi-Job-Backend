@@ -7,6 +7,12 @@ from pydantic import BaseModel, EmailStr
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.services.seed_service import store
+from app.services.digest_service import (
+    count_digest_subscribers,
+    get_digest_config,
+    run_weekly_digest_dispatch,
+    update_digest_config,
+)
 from app.services.quota_service import get_monetization_config, list_admin_payments, update_monetization_config
 from app.services.telemetry_service import (
     add_allowed_ip,
@@ -1501,6 +1507,35 @@ class MonetizationConfigUpdateRequest(BaseModel):
     chat_free_partner_limit: Optional[int] = None
     chat_unlock_price_usd: Optional[float] = None
     chat_paid_unlock_enabled: Optional[bool] = None
+    # Payment Gateway Config
+    stripe_enabled: Optional[bool] = None
+    stripe_mode: Optional[str] = None
+    stripe_publishable_key: Optional[str] = None
+    stripe_secret_key: Optional[str] = None
+    stripe_webhook_secret: Optional[str] = None
+    clear_stripe_secret: Optional[bool] = None
+    clear_stripe_webhook_secret: Optional[bool] = None
+    # Job Apply, Role Popup & Anti-Spam Policies
+    allow_job_apply_enabled: Optional[bool] = None
+    allow_employer_apply_jobs: Optional[bool] = None
+    allow_job_seeker_post_job: Optional[bool] = None
+    allow_dual_role_mode: Optional[bool] = None
+    force_role_popup_on_login: Optional[bool] = None
+    force_role_popup_on_signup: Optional[bool] = None
+    job_post_cooldown_minutes: Optional[int] = None
+    job_description_min_words: Optional[int] = None
+    job_description_min_chars: Optional[int] = None
+
+
+class DigestConfigUpdateRequest(BaseModel):
+    auto_subscribe_new_users: Optional[bool] = None
+    auto_subscribe_existing_users: Optional[bool] = None
+    digest_enabled: Optional[bool] = None
+    digest_days: Optional[List[str]] = None
+    digest_send_hour_utc: Optional[int] = None
+    digest_max_jobs_per_email: Optional[int] = None
+    digest_subject_template: Optional[str] = None
+    digest_intro_template: Optional[str] = None
 
 
 @router.get("/monetization-config")
@@ -1518,6 +1553,37 @@ async def admin_update_monetization_config(
         admin_email=admin.get("email", "admin"),
     )
     return {"ok": True, "monetization_config": updated}
+
+
+@router.get("/digest-config")
+async def admin_get_digest_config(admin: dict = Depends(require_admin)):
+    cfg = get_digest_config()
+    cfg["subscriber_count"] = count_digest_subscribers()
+    return cfg
+
+
+@router.put("/digest-config")
+async def admin_update_digest_config(
+    req: DigestConfigUpdateRequest,
+    admin: dict = Depends(require_admin),
+):
+    updated = update_digest_config(
+        req.model_dump(exclude_none=True),
+        admin_email=admin.get("email", "admin"),
+    )
+    updated["subscriber_count"] = count_digest_subscribers()
+    return {"ok": True, "digest_config": updated}
+
+
+@router.post("/digest/run-now")
+async def admin_run_digest_now(admin: dict = Depends(require_admin)):
+    result = await run_weekly_digest_dispatch(
+        force=True,
+        triggered_by=admin.get("email", "admin"),
+    )
+    cfg = get_digest_config()
+    cfg["subscriber_count"] = count_digest_subscribers()
+    return {"ok": True, "result": result, "digest_config": cfg}
 
 
 @router.get("/payments")

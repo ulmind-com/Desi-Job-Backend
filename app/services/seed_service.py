@@ -204,6 +204,7 @@ def _default_security_policy() -> Dict[str, Any]:
 
 
 def _default_monetization_config() -> Dict[str, Any]:
+    stripe_key = (settings.STRIPE_SECRET_KEY or "").strip()
     return {
         "job_contact_free_visible": True,
         "job_view_quota_enabled": True,
@@ -225,6 +226,22 @@ def _default_monetization_config() -> Dict[str, Any]:
         "chat_free_partner_limit": settings.CHAT_FREE_PARTNER_LIMIT,
         "chat_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "chat_paid_unlock_enabled": True,
+        # Payment gateway runtime config (admin overrides env if set; secrets never leaked on read)
+        "stripe_enabled": True,
+        "stripe_mode": "live" if stripe_key.startswith("sk_live_") else "test",
+        "stripe_publishable_key": "",
+        "stripe_secret_key": "",
+        "stripe_webhook_secret": "",
+        # Job Apply, Role Popup & Anti-Spam Admin Policies
+        "allow_job_apply_enabled": True,
+        "allow_employer_apply_jobs": True,
+        "allow_job_seeker_post_job": True,
+        "allow_dual_role_mode": True,
+        "force_role_popup_on_login": True,
+        "force_role_popup_on_signup": True,
+        "job_post_cooldown_minutes": 3,
+        "job_description_min_words": 7,
+        "job_description_min_chars": 50,
         "updated_at": None,
         "updated_by": None,
     }

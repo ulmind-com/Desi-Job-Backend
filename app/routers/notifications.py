@@ -2,10 +2,12 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
 from app.schemas.notification import NotificationOut, NotificationMarkRead
 from app.core.pagination import paginate_items
 from app.core.security import require_auth, get_optional_user_payload
+from app.services.digest_service import verify_unsubscribe_token
 from app.services.seed_service import store
 from app.services.email_service import trigger_email_background, _simple_html
 
@@ -101,3 +103,32 @@ async def mark_notifications_read(req: NotificationMarkRead, user: dict = Depend
                 n["is_read"] = True
                 
     return {"message": "Notifications marked as read"}
+
+
+@router.get("/unsubscribe", response_class=HTMLResponse)
+async def unsubscribe_digest_email(uid: str = Query(...), sig: str = Query(...)):
+    """One-click signed unsubscribe from weekly job alert digests."""
+    user = store.users.get(uid)
+    if not user or not verify_unsubscribe_token(uid, str(user.get("email") or ""), sig):
+        return HTMLResponse(
+            "<div style='font-family:sans-serif;max-width:480px;margin:48px auto;text-align:center;'>"
+            "<h2>Invalid or expired unsubscribe link</h2>"
+            "<p>Please manage your alert preferences inside your HireADesi Account Settings.</p></div>",
+            status_code=400,
+        )
+    subs = dict(user.get("email_subscriptions") or {})
+    subs.update({
+        "weekly_digest": False,
+        "job_alerts": False,
+        "marketing_announcements": False,
+        "unsubscribed_at": datetime.now(timezone.utc).isoformat(),
+    })
+    user["email_subscriptions"] = subs
+    store.save_state(immediate=False, scope="core")
+    return HTMLResponse(
+        "<div style='font-family:sans-serif;max-width:480px;margin:48px auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px;text-align:center;'>"
+        "<h2 style='color:#17324D;'>Unsubscribed Successfully</h2>"
+        "<p style='color:#475569;font-size:14px;'>You have been unsubscribed from Desi Jobs alert digests. You can re-enable alerts anytime from your dashboard settings.</p>"
+        "<a href='https://hireadesi.com/dashboard?tab=settings' style='display:inline-block;margin-top:12px;padding:10px 20px;background:#17324D;color:#fff;border-radius:999px;text-decoration:none;font-weight:700;font-size:13px;'>Manage Preferences</a>"
+        "</div>"
+    )
