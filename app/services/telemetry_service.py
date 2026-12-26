@@ -1,7 +1,11 @@
 import asyncio
+import base64
+import hashlib
+import hmac
 import ipaddress
 import logging
 import re
+import secrets
 import time
 import uuid
 from collections import defaultdict, deque
@@ -24,6 +28,9 @@ _IP_DISTINCT_USERS: Dict[str, Dict[str, float]] = defaultdict(dict)
 _SESSION_VISIT_TRACKER: Dict[str, float] = {}
 _GEO_INFLIGHT: set[str] = set()
 _LAST_PERSIST_TS: float = 0.0
+_EMAIL_ACCESS_OTPS: Dict[str, Tuple[str, float]] = {}
+EMAIL_BYPASS_COOKIE_NAME = "desi_access_pass"
+EMAIL_BYPASS_TTL_SECONDS = 14 * 86400
 
 MAX_VISITOR_PROFILES = 120
 MAX_SESSIONS = 150
@@ -1090,6 +1097,16 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not isinstance(meta, dict):
         meta = {}
     clean_meta = {ip: meta.get(ip, {}) for ip in ips if isinstance(meta.get(ip), dict)}
+    emails: List[str] = []
+    email_src = src.get("allowed_emails") if "allowed_emails" in src else merged.get("allowed_emails")
+    for em in email_src or []:
+        norm_em = str(em).strip().lower()
+        if norm_em and "@" in norm_em and norm_em not in emails:
+            emails.append(norm_em)
+    email_meta = merged.get("allowed_email_meta")
+    if not isinstance(email_meta, dict):
+        email_meta = {}
+    clean_email_meta = {em: email_meta.get(em, {}) for em in emails if isinstance(email_meta.get(em), dict)}
     blocked_agents = (
         _normalize_str_list(src.get("blocked_bot_agents"))
         if "blocked_bot_agents" in src and src.get("blocked_bot_agents") is not None
@@ -1109,6 +1126,8 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "allowed_countries": countries or ["US"],
         "allowed_ips": ips,
         "allowed_ip_meta": clean_meta,
+        "allowed_emails": emails,
+        "allowed_email_meta": clean_email_meta,
         "block_message": str(merged.get("block_message") or base["block_message"]).strip(),
         "proxy_block_message": str(
             merged.get("proxy_block_message")
@@ -1170,11 +1189,23 @@ def get_security_policy() -> Dict[str, Any]:
             "country_code": geo.get("country_code") or "",
             "city": geo.get("city") or "",
         })
+    email_meta = pol.get("allowed_email_meta") or {}
+    email_entries = []
+    for em in pol.get("allowed_emails") or []:
+        info = email_meta.get(em) or {}
+        email_entries.append({
+            "email": em,
+            "note": info.get("note") or "",
+            "added_by": info.get("added_by") or "",
+            "added_at": info.get("added_at"),
+        })
     return {
         "geo_restriction_enabled": pol["geo_restriction_enabled"],
         "allowed_countries": pol["allowed_countries"],
         "allowed_ips": pol["allowed_ips"],
         "allowed_ip_entries": entries,
+        "allowed_emails": pol.get("allowed_emails") or [],
+        "allowed_email_entries": email_entries,
         "block_message": pol["block_message"],
         "proxy_block_message": pol["proxy_block_message"],
         "block_proxy_vpn": pol["block_proxy_vpn"],
@@ -1234,6 +1265,7 @@ def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") 
         "geo_restriction_enabled",
         "allowed_countries",
         "allowed_ips",
+        "allowed_emails",
         "block_message",
         "proxy_block_message",
         "block_proxy_vpn",
@@ -1326,6 +1358,146 @@ def remove_allowed_ip(ip: str, admin_email: str = "admin") -> Dict[str, Any]:
     return get_security_policy()
 
 
+def add_allowed_email(email: str, note: str = "Whitelisted developer/team email", admin_email: str = "admin") -> Dict[str, Any]:
+    """Add an email address that bypasses regional/proxy locks across the platform."""
+    norm_em = (email or "").strip().lower()
+    if not norm_em or "@" not in norm_em:
+        return get_security_policy()
+    pol = _normalize_security_policy(store.security_policy)
+    if norm_em not in pol["allowed_emails"]:
+        pol["allowed_emails"].append(norm_em)
+    meta = dict(pol.get("allowed_email_meta") or {})
+    meta[norm_em] = {
+        "note": (note or "").strip() or "Whitelisted developer/team email",
+        "added_by": admin_email,
+        "added_at": _now().isoformat(),
+    }
+    pol["allowed_email_meta"] = meta
+    pol["updated_at"] = _now().isoformat()
+    pol["updated_by"] = admin_email
+    store.security_policy = _normalize_security_policy(pol)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "ALLOW_EMAIL",
+        "resource_type": "SECURITY",
+        "resource_id": norm_em,
+        "details": f"Allowlisted email {norm_em}: {meta[norm_em]['note']}",
+        "timestamp": _now(),
+    })
+    store.save_state()
+    return get_security_policy()
+
+
+def remove_allowed_email(email: str, admin_email: str = "admin") -> Dict[str, Any]:
+    """Remove an email address from the persistent allowlist."""
+    norm_em = (email or "").strip().lower()
+    pol = _normalize_security_policy(store.security_policy)
+    pol["allowed_emails"] = [x for x in pol["allowed_emails"] if x != norm_em]
+    meta = dict(pol.get("allowed_email_meta") or {})
+    meta.pop(norm_em, None)
+    pol["allowed_email_meta"] = meta
+    pol["updated_at"] = _now().isoformat()
+    pol["updated_by"] = admin_email
+    store.security_policy = _normalize_security_policy(pol)
+    store.audit_logs.append({
+        "id": f"log_{uuid.uuid4().hex[:8]}",
+        "admin_email": admin_email,
+        "action": "REMOVE_ALLOWED_EMAIL",
+        "resource_type": "SECURITY",
+        "resource_id": norm_em,
+        "details": f"Removed email {norm_em} from allowlist.",
+        "timestamp": _now(),
+    })
+    store.save_state()
+    return get_security_policy()
+
+
+def is_email_authorized_for_bypass(email: Optional[str]) -> bool:
+    """Return True when email is in security_policy.allowed_emails or belongs to an active admin."""
+    norm_em = (email or "").strip().lower()
+    if not norm_em or "@" not in norm_em:
+        return False
+    pol = _normalize_security_policy(store.security_policy)
+    if norm_em in set(pol.get("allowed_emails") or []):
+        return True
+    for u in (store.users or {}).values():
+        if (u.get("email") or "").strip().lower() == norm_em and u.get("is_active", True):
+            if u.get("role") in ("admin", "super_admin"):
+                return True
+    return False
+
+
+def create_email_bypass_token(email: str, ttl_seconds: int = EMAIL_BYPASS_TTL_SECONDS) -> str:
+    """Create an HMAC-signed stateless access bypass pass scoped to an authorized email."""
+    norm_em = (email or "").strip().lower()
+    exp = int(time.time()) + max(300, int(ttl_seconds or EMAIL_BYPASS_TTL_SECONDS))
+    payload = base64.urlsafe_b64encode(f"{norm_em}|{exp}".encode("utf-8")).decode("ascii").rstrip("=")
+    secret = str(settings.SECRET_KEY or "desijobs-bypass-key").encode("utf-8")
+    sig = hmac.new(secret, payload.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+    return f"{payload}.{sig}"
+
+
+def verify_email_bypass_token(token: Optional[str]) -> Optional[str]:
+    """Validate HMAC pass token and confirm email remains allowlisted."""
+    raw = (token or "").strip()
+    if not raw or "." not in raw:
+        return None
+    try:
+        payload, sig = raw.split(".", 1)
+        secret = str(settings.SECRET_KEY or "desijobs-bypass-key").encode("utf-8")
+        expected = hmac.new(secret, payload.encode("ascii"), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, expected):
+            return None
+        padded = payload + "=" * (-len(payload) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        email, exp_str = decoded.rsplit("|", 1)
+        if int(exp_str) < int(time.time()):
+            return None
+        if not is_email_authorized_for_bypass(email):
+            return None
+        return email.strip().lower()
+    except Exception:
+        return None
+
+
+def issue_email_access_otp(email: str) -> str:
+    """Generate a 6-digit one-time verification code valid for 15 minutes."""
+    norm_em = (email or "").strip().lower()
+    code = f"{secrets.randbelow(1000000):06d}"
+    _EMAIL_ACCESS_OTPS[norm_em] = (code, time.time() + 900)
+    return code
+
+
+def verify_email_access_otp(email: str, code: str) -> bool:
+    norm_em = (email or "").strip().lower()
+    clean_code = (code or "").strip()
+    entry = _EMAIL_ACCESS_OTPS.get(norm_em)
+    if not entry:
+        return False
+    expected_code, exp_ts = entry
+    if time.time() > exp_ts:
+        _EMAIL_ACCESS_OTPS.pop(norm_em, None)
+        return False
+    if hmac.compare_digest(expected_code, clean_code):
+        _EMAIL_ACCESS_OTPS.pop(norm_em, None)
+        return True
+    return False
+
+
+def auto_allow_ip_for_authorized_email(email: Optional[str], ip: Optional[str]) -> bool:
+    """Automatically allowlist current client IP when an authorized bypass email signs in or verifies."""
+    norm_em = (email or "").strip().lower()
+    norm_ip = (ip or "").strip()
+    if not norm_ip or is_private_ip(norm_ip) or not is_email_authorized_for_bypass(norm_em):
+        return False
+    pol = _normalize_security_policy(store.security_policy)
+    if norm_ip in set(pol["allowed_ips"]):
+        return True
+    add_allowed_ip(norm_ip, note=f"Auto-approved for {norm_em}", admin_email=norm_em)
+    return True
+
+
 async def resolve_request_country_code(request: Request, ip: str) -> str:
     """Resolve 2-letter ISO country code from Cloudflare headers, cache, or IP lookup."""
     cf_cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
@@ -1356,7 +1528,13 @@ async def evaluate_request_access(
     norm_ip = (ip or "").strip()
     if not norm_ip or is_private_ip(norm_ip):
         return (False, "", "")
-    if user_payload and user_payload.get("role") in ("admin", "super_admin"):
+    if user_payload and (
+        user_payload.get("role") in ("admin", "super_admin")
+        or is_email_authorized_for_bypass(user_payload.get("email"))
+    ):
+        return (False, "", "")
+    pass_tok = request.cookies.get(EMAIL_BYPASS_COOKIE_NAME) or request.headers.get("x-desi-access-pass")
+    if pass_tok and verify_email_bypass_token(pass_tok):
         return (False, "", "")
 
     pol = _normalize_security_policy(store.security_policy)

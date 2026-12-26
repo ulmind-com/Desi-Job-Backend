@@ -1,10 +1,12 @@
 import asyncio
 import hashlib
+import html
 import json
 import os
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, Response
+from typing import Optional
+from fastapi import Body, FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
@@ -13,13 +15,22 @@ from fastapi.staticfiles import StaticFiles
 from app.core.config import settings
 from app.core.database import db_manager
 from app.core.firebase import init_firebase
-from app.core.security import decode_access_token
+from app.core.security import decode_access_token, verify_password
+from app.services.email_service import send_email
 from app.services.seed_service import store
 from app.services.telemetry_service import (
+    EMAIL_BYPASS_COOKIE_NAME,
+    EMAIL_BYPASS_TTL_SECONDS,
+    auto_allow_ip_for_authorized_email,
+    create_email_bypass_token,
     evaluate_request_access,
     extract_client_ip,
     get_public_security_policy,
+    is_email_authorized_for_bypass,
+    issue_email_access_otp,
     record_telemetry_event,
+    verify_email_access_otp,
+    verify_email_bypass_token,
 )
 from app.routers import (
     auth, users, jobs, applications, resumes,
@@ -97,10 +108,18 @@ async def telemetry_and_security_middleware(request: Request, call_next):
     if auth_hdr.lower().startswith("bearer "):
         user_payload = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
 
-    # Enforce backend IP blocklist & geo-restriction unless admin, admin login, policy check, or Edge SSR
+    # Enforce backend IP blocklist & geo-restriction unless admin, admin login, policy/bypass check, or Edge SSR
     is_access_exempt = (
         is_edge_ssr
-        or path in ("/", "/api/v1/security/policy", "/api/v1/auth/admin/login")
+        or path
+        in (
+            "/",
+            "/api/v1/security/policy",
+            "/api/v1/security/request-email-access",
+            "/api/v1/security/verify-email-access",
+            "/api/v1/security/verify-pass",
+            "/api/v1/auth/admin/login",
+        )
         or bool(user_payload and user_payload.get("role") in ("admin", "super_admin"))
     )
     if not is_access_exempt:
@@ -232,3 +251,104 @@ async def read_public_security_policy(request: Request, response: Response):
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
     return policy
+
+
+@app.post("/api/v1/security/request-email-access", tags=["Security"])
+async def request_email_access_bypass(payload: dict = Body(...)):
+    """Send a 6-digit verification code to a whitelisted developer/team email to unlock non-US access."""
+    email = str((payload or {}).get("email") or "").strip().lower()
+    if not email or "@" not in email:
+        return JSONResponse(status_code=400, content={"detail": "Please enter a valid email address."})
+    if not is_email_authorized_for_bypass(email):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "This email is not authorized for regional bypass. Ask an administrator to whitelist it in Admin Console."},
+        )
+
+    matched_user = next(
+        (u for u in store.users.values() if (u.get("email") or "").strip().lower() == email),
+        None,
+    )
+    has_password = bool(matched_user and (matched_user.get("hashed_password") or "").strip())
+
+    otp = issue_email_access_otp(email)
+    safe_email = html.escape(email)
+    email_res = await send_email(
+        to=email,
+        subject="Your Desi Jobs Access Verification Code",
+        html=(
+            f"<div style='font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:20px;border:1px solid #e2e8f0;border-radius:12px;'>"
+            f"<h2 style='margin:0 0 8px;color:#17324D;'>Desi Jobs Authorized Access</h2>"
+            f"<p style='color:#475569;font-size:14px;'>Use this 6-digit verification code to unlock access for <strong>{safe_email}</strong>:</p>"
+            f"<div style='font-size:28px;font-weight:800;letter-spacing:6px;color:#0F172A;background:#F1F5F9;padding:14px 18px;border-radius:10px;text-align:center;margin:16px 0;'>{otp}</div>"
+            f"<p style='color:#64748B;font-size:12px;margin:0;'>This code expires in 15 minutes. Once verified, your session and current IP are authorized automatically.</p>"
+            f"</div>"
+        ),
+    )
+    email_sent = bool(email_res.get("sent"))
+    msg = (
+        f"Verification code sent to {email}. Check your inbox and enter the 6-digit code below."
+        if email_sent
+        else (
+            "Email delivery is unavailable right now — enter your Desi Jobs account password below to unlock."
+            if has_password
+            else "Verification email could not be sent right now. Please try again or whitelist your IP in Admin Console."
+        )
+    )
+    return {
+        "ok": True,
+        "email_sent": email_sent,
+        "has_password": has_password,
+        "message": msg,
+    }
+
+
+@app.post("/api/v1/security/verify-email-access", tags=["Security"])
+async def verify_email_access_bypass(request: Request, response: Response, payload: dict = Body(...)):
+    """Verify email OTP or account password for a whitelisted email, allowlist IP, and return signed Edge pass."""
+    email = str((payload or {}).get("email") or "").strip().lower()
+    code = str((payload or {}).get("code") or "").strip()
+    password = str((payload or {}).get("password") or "")
+    client_ip = str((payload or {}).get("client_ip") or "").strip() or extract_client_ip(request)
+
+    if not is_email_authorized_for_bypass(email):
+        return JSONResponse(status_code=403, content={"detail": "Email is not authorized for bypass."})
+
+    matched_user = next(
+        (u for u in store.users.values() if (u.get("email") or "").strip().lower() == email),
+        None,
+    )
+    valid = False
+    if code and verify_email_access_otp(email, code):
+        valid = True
+    elif password and matched_user and (matched_user.get("hashed_password") or "").strip():
+        if verify_password(password, matched_user.get("hashed_password", "")):
+            valid = True
+
+    if not valid:
+        return JSONResponse(status_code=401, content={"detail": "Invalid verification code or password."})
+
+    auto_allow_ip_for_authorized_email(email, client_ip)
+    pass_token = create_email_bypass_token(email)
+    response.set_cookie(
+        key=EMAIL_BYPASS_COOKIE_NAME,
+        value=pass_token,
+        max_age=EMAIL_BYPASS_TTL_SECONDS,
+        httponly=True,
+        secure=True,
+        samesite="lax",
+        path="/",
+    )
+    return {
+        "ok": True,
+        "email": email,
+        "pass_token": pass_token,
+        "expires_in": EMAIL_BYPASS_TTL_SECONDS,
+    }
+
+
+@app.get("/api/v1/security/verify-pass", tags=["Security"])
+async def verify_email_access_pass(token: Optional[str] = Query(default=None)):
+    """Validate an Edge desi_access_pass cookie against current backend email allowlist."""
+    email = verify_email_bypass_token(token)
+    return {"valid": bool(email), "email": email}

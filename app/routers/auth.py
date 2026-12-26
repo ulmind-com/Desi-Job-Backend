@@ -29,6 +29,7 @@ from app.services.email_service import send_welcome_email
 from app.routers.locations import resolve_us_location_from_request
 from app.routers.content import get_cms_section
 from app.services.telemetry_service import (
+    auto_allow_ip_for_authorized_email,
     create_user_session,
     extract_client_ip,
     record_failed_auth,
@@ -232,6 +233,7 @@ async def login(req: LoginRequest, request: Request):
 
     auth_cfg = await get_cms_section("auth_signup")
     _apply_or_validate_login_role(auth_cfg, user, req.role)
+    auto_allow_ip_for_authorized_email(user.get("email"), extract_client_ip(request))
 
     sid = create_user_session(user, request=request)
     token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
@@ -455,6 +457,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
         store.save_state()
         send_welcome_email(user["email"], user["name"], user["role"])
 
+    auto_allow_ip_for_authorized_email(user.get("email"), extract_client_ip(request))
     sid = create_user_session(user, request=request)
     token = create_access_token({"sub": user["id"], "email": user["email"], "role": user["role"], "name": user["name"], "sid": sid})
     return {

@@ -19,6 +19,7 @@ from app.services.digest_service import (
 )
 from app.services.quota_service import get_monetization_config, list_admin_payments, update_monetization_config
 from app.services.telemetry_service import (
+    add_allowed_email,
     add_allowed_ip,
     build_admin_traffic_intelligence,
     extract_client_ip,
@@ -27,6 +28,7 @@ from app.services.telemetry_service import (
     get_cookie_config,
     get_security_policy,
     get_visitor_telemetry_detail,
+    remove_allowed_email,
     remove_allowed_ip,
     sweep_idle_sessions,
     update_cookie_config,
@@ -404,10 +406,16 @@ class AllowIpRequest(BaseModel):
     note: str = "Whitelisted by administrator"
 
 
+class AllowEmailRequest(BaseModel):
+    email: str
+    note: str = "Whitelisted developer/team email"
+
+
 class SecurityPolicyUpdateRequest(BaseModel):
     geo_restriction_enabled: Optional[bool] = None
     allowed_countries: Optional[List[str]] = None
     allowed_ips: Optional[List[str]] = None
+    allowed_emails: Optional[List[str]] = None
     block_message: Optional[str] = None
     proxy_block_message: Optional[str] = None
     block_proxy_vpn: Optional[bool] = None
@@ -521,6 +529,24 @@ async def admin_remove_allowed_ip(req: AllowIpRequest, admin: dict = Depends(req
         raise HTTPException(status_code=400, detail="Valid IP required")
     policy = remove_allowed_ip(ip, admin_email=admin.get("email", "admin"))
     return {"ok": True, "ip": ip, "security_policy": policy}
+
+
+@router.post("/security/allow-email")
+async def admin_allow_email(req: AllowEmailRequest, admin: dict = Depends(require_admin)):
+    email = (req.email or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="Valid email required")
+    policy = add_allowed_email(email, note=req.note, admin_email=admin.get("email", "admin"))
+    return {"ok": True, "email": email, "security_policy": policy}
+
+
+@router.post("/security/remove-allowed-email")
+async def admin_remove_allowed_email(req: AllowEmailRequest, admin: dict = Depends(require_admin)):
+    email = (req.email or "").strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=400, detail="Valid email required")
+    policy = remove_allowed_email(email, admin_email=admin.get("email", "admin"))
+    return {"ok": True, "email": email, "security_policy": policy}
 
 
 @router.post("/security/enforce-non-us-proxy-block")

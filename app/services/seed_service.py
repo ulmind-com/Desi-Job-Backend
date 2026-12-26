@@ -172,6 +172,8 @@ def _default_security_policy() -> Dict[str, Any]:
         "allowed_countries": ["US"],
         "allowed_ips": [],
         "allowed_ip_meta": {},
+        "allowed_emails": [],
+        "allowed_email_meta": {},
         "block_message": "Access to Desi Jobs is currently restricted to authorized regions and approved IP addresses.",
         "persistent_sessions_enabled": True,
         "session_idle_timeout_minutes": 0,
@@ -449,6 +451,26 @@ class InMemoryStore:
                 "block_datacenter_vpn": True,
                 "geo_proxy_policy_v1": True,
             }
+        if not raw_sec.get("email_allowlist_v1"):
+            existing_emails = [
+                str(e).strip().lower()
+                for e in (raw_sec.get("allowed_emails") or [])
+                if str(e).strip()
+            ]
+            if "senapatiarnab676@gmail.com" not in existing_emails:
+                existing_emails.append("senapatiarnab676@gmail.com")
+            meta_e = dict(raw_sec.get("allowed_email_meta") or {})
+            meta_e.setdefault("senapatiarnab676@gmail.com", {
+                "note": "Primary Developer Email (India Access Bypass)",
+                "added_by": "system_migration",
+                "added_at": datetime.now(timezone.utc).isoformat(),
+            })
+            raw_sec = {
+                **raw_sec,
+                "allowed_emails": existing_emails,
+                "allowed_email_meta": meta_e,
+                "email_allowlist_v1": True,
+            }
         merged_sec = {
             **_default_security_policy(),
             **raw_sec,
@@ -465,6 +487,13 @@ class InMemoryStore:
         ]
         if not isinstance(merged_sec.get("allowed_ip_meta"), dict):
             merged_sec["allowed_ip_meta"] = {}
+        merged_sec["allowed_emails"] = [
+            str(em).strip().lower()
+            for em in (merged_sec.get("allowed_emails") or [])
+            if str(em).strip() and "@" in str(em)
+        ]
+        if not isinstance(merged_sec.get("allowed_email_meta"), dict):
+            merged_sec["allowed_email_meta"] = {}
         merged_sec["persistent_sessions_enabled"] = bool(merged_sec.get("persistent_sessions_enabled", True))
         try:
             merged_sec["session_idle_timeout_minutes"] = max(0, int(merged_sec.get("session_idle_timeout_minutes") or 0))
