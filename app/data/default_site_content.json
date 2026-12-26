@@ -535,7 +535,7 @@
     "paywall_exhausted_title": "Free Job Limit Reached — Unlock Next {limit} Jobs",
     "paywall_exhausted_subtitle": "All {max_free} lifetime free job views have been used. Your {unlocked} already-viewed jobs stay open — unlock {limit} more jobs & pages anytime.",
     "paywall_exhausted_notice_title": "Free Trial Exhausted — Paid Access Required",
-    "paywall_exhausted_notice_subtitle": "No further 24h free resets remain on this account ({unlocked} unlocked stay free).",
+    "paywall_exhausted_notice_subtitle": "No further free resets remain on this account ({unlocked} unlocked stay free).",
     "guest_gate_title": "Sign Up & Log In to See Job Openings",
     "guest_gate_subtitle": "Create a free account and log in first to view your first {limit} full job openings and direct contacts — no payment required to get started.",
     "guest_banner_title": "Sign Up & Log In Free to See Openings",

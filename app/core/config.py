@@ -69,9 +69,9 @@ class Settings(BaseSettings):
     STRIPE_PUBLISHABLE_KEY: str = os.getenv("STRIPE_PUBLISHABLE_KEY", "")
     STRIPE_WEBHOOK_SECRET: str = os.getenv("STRIPE_WEBHOOK_SECRET", "")
     STRIPE_PRICE_USD_CENTS: int = int(os.getenv("STRIPE_PRICE_USD_CENTS", "1000"))
-    JOB_VIEW_BATCH_LIMIT: int = int(os.getenv("JOB_VIEW_BATCH_LIMIT", "9"))
-    JOB_VIEW_COOLDOWN_HOURS: int = int(os.getenv("JOB_VIEW_COOLDOWN_HOURS", "24"))
-    JOB_FREE_REFILL_LIMIT: int = int(os.getenv("JOB_FREE_REFILL_LIMIT", "1"))
+    JOB_VIEW_BATCH_LIMIT: int = int(os.getenv("JOB_VIEW_BATCH_LIMIT", "10"))
+    JOB_VIEW_COOLDOWN_HOURS: int = int(os.getenv("JOB_VIEW_COOLDOWN_HOURS", "168"))  # 1 Week = 168h
+    JOB_FREE_REFILL_LIMIT: int = int(os.getenv("JOB_FREE_REFILL_LIMIT", "-1"))  # -1 = weekly reset cycle
     JOB_MAX_FREE_LIFETIME: int = int(os.getenv("JOB_MAX_FREE_LIFETIME", "0"))
     CHAT_FREE_PARTNER_LIMIT: int = int(os.getenv("CHAT_FREE_PARTNER_LIMIT", "10"))
 

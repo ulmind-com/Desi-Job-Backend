@@ -209,23 +209,27 @@ def _default_monetization_config() -> Dict[str, Any]:
         "job_contact_free_visible": True,
         "job_view_quota_enabled": True,
         "job_free_limit": settings.JOB_VIEW_BATCH_LIMIT,
-        "category_free_preview_limit": 9,
+        "category_free_preview_limit": 10,
         "job_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "job_cooldown_hours": settings.JOB_VIEW_COOLDOWN_HOURS,
-        "job_cooldown_value": max(0, settings.JOB_VIEW_COOLDOWN_HOURS // 24) if settings.JOB_VIEW_COOLDOWN_HOURS % 24 == 0 else settings.JOB_VIEW_COOLDOWN_HOURS,
-        "job_cooldown_unit": "days" if settings.JOB_VIEW_COOLDOWN_HOURS > 0 and settings.JOB_VIEW_COOLDOWN_HOURS % 24 == 0 else "hours",
+        "job_cooldown_value": max(1, settings.JOB_VIEW_COOLDOWN_HOURS // 168) if settings.JOB_VIEW_COOLDOWN_HOURS >= 168 and settings.JOB_VIEW_COOLDOWN_HOURS % 168 == 0 else (max(1, settings.JOB_VIEW_COOLDOWN_HOURS // 24) if settings.JOB_VIEW_COOLDOWN_HOURS % 24 == 0 else settings.JOB_VIEW_COOLDOWN_HOURS),
+        "job_cooldown_unit": "weeks" if settings.JOB_VIEW_COOLDOWN_HOURS >= 168 and settings.JOB_VIEW_COOLDOWN_HOURS % 168 == 0 else ("days" if settings.JOB_VIEW_COOLDOWN_HOURS > 0 and settings.JOB_VIEW_COOLDOWN_HOURS % 24 == 0 else "hours"),
         "job_free_refill_limit": settings.JOB_FREE_REFILL_LIMIT,
         "job_max_free_lifetime": settings.JOB_MAX_FREE_LIFETIME,
         "candidate_contact_free_visible": False,
         "candidate_free_contact_limit": 10,
         "candidate_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
-        "candidate_cooldown_hours": 0,
-        "candidate_cooldown_value": 0,
-        "candidate_cooldown_unit": "days",
+        "candidate_cooldown_hours": 168,
+        "candidate_cooldown_value": 1,
+        "candidate_cooldown_unit": "weeks",
         "chat_partner_quota_enabled": True,
         "chat_free_partner_limit": settings.CHAT_FREE_PARTNER_LIMIT,
         "chat_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "chat_paid_unlock_enabled": True,
+        "chat_cooldown_hours": 168,
+        "chat_cooldown_value": 1,
+        "chat_cooldown_unit": "weeks",
+        "weekly_10_policy_applied": True,
         # Payment gateway runtime config (admin overrides env if set; secrets never leaked on read)
         "stripe_enabled": True,
         "stripe_mode": "live" if stripe_key.startswith("sk_live_") else "test",
@@ -471,6 +475,29 @@ class InMemoryStore:
         raw_mon = raw.get("monetization_config") or {}
         if raw_mon.get("updated_at") is None and raw_mon.get("candidate_contact_free_visible") is True:
             raw_mon = {**raw_mon, "candidate_contact_free_visible": False}
+        # One-time baseline transition to Weekly 10 (1 Week) across Jobs, Contacts, Chat & Applies;
+        # preserves any future Admin overrides once weekly_10_policy_applied is stamped.
+        if not raw_mon.get("weekly_10_policy_applied"):
+            raw_mon = {
+                **raw_mon,
+                "job_contact_free_visible": True,
+                "allow_job_apply_enabled": True,
+                "job_free_limit": 10,
+                "category_free_preview_limit": 10,
+                "job_cooldown_hours": 168,
+                "job_cooldown_value": 1,
+                "job_cooldown_unit": "weeks",
+                "job_free_refill_limit": -1,
+                "candidate_free_contact_limit": 10,
+                "candidate_cooldown_hours": 168,
+                "candidate_cooldown_value": 1,
+                "candidate_cooldown_unit": "weeks",
+                "chat_free_partner_limit": 10,
+                "chat_cooldown_hours": 168,
+                "chat_cooldown_value": 1,
+                "chat_cooldown_unit": "weeks",
+                "weekly_10_policy_applied": True,
+            }
         self.monetization_config = {
             **_default_monetization_config(),
             **raw_mon,

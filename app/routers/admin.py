@@ -1510,6 +1510,9 @@ class MonetizationConfigUpdateRequest(BaseModel):
     chat_free_partner_limit: Optional[int] = None
     chat_unlock_price_usd: Optional[float] = None
     chat_paid_unlock_enabled: Optional[bool] = None
+    chat_cooldown_hours: Optional[int] = None
+    chat_cooldown_value: Optional[int] = None
+    chat_cooldown_unit: Optional[str] = None
     # Payment Gateway Config
     stripe_enabled: Optional[bool] = None
     stripe_mode: Optional[str] = None

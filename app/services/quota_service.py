@@ -123,7 +123,13 @@ def get_monetization_config() -> Dict[str, Any]:
         merged.get("candidate_cooldown_value"),
         merged.get("candidate_cooldown_unit"),
         merged.get("candidate_cooldown_hours"),
-        default_hours=base.get("candidate_cooldown_hours", 0),
+        default_hours=base.get("candidate_cooldown_hours", 168),
+    )
+    chat_cd = _normalize_cooldown(
+        merged.get("chat_cooldown_value"),
+        merged.get("chat_cooldown_unit"),
+        merged.get("chat_cooldown_hours"),
+        default_hours=base.get("chat_cooldown_hours", 168),
     )
     admin_sk = str(raw.get("stripe_secret_key") or "").strip()
     env_sk = (settings.STRIPE_SECRET_KEY or "").strip()
@@ -165,6 +171,11 @@ def get_monetization_config() -> Dict[str, Any]:
         "chat_free_partner_limit": max(1, int(merged.get("chat_free_partner_limit") or base.get("chat_free_partner_limit", 10))),
         "chat_unlock_price_usd": max(0.5, float(merged.get("chat_unlock_price_usd") or base.get("chat_unlock_price_usd", 10.0))),
         "chat_paid_unlock_enabled": bool(merged.get("chat_paid_unlock_enabled", base.get("chat_paid_unlock_enabled", True))),
+        "chat_cooldown_hours": chat_cd["hours"],
+        "chat_cooldown_value": chat_cd["value"],
+        "chat_cooldown_unit": chat_cd["unit"],
+        "chat_cooldown_label": chat_cd["label"],
+        "chat_cooldown_short_label": chat_cd["short_label"],
         # Payment gateway status (safe masked representation)
         "stripe_enabled": stripe_enabled,
         "stripe_configured": bool(stripe_enabled and effective_sk.startswith("sk_")),
@@ -278,6 +289,9 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "chat_free_partner_limit",
         "chat_unlock_price_usd",
         "chat_paid_unlock_enabled",
+        "chat_cooldown_hours",
+        "chat_cooldown_value",
+        "chat_cooldown_unit",
         "stripe_enabled",
         "stripe_mode",
         "stripe_publishable_key",
@@ -354,11 +368,23 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         cur.get("candidate_cooldown_value") if has_cand_uv else None,
         cur.get("candidate_cooldown_unit") if has_cand_uv else None,
         cur.get("candidate_cooldown_hours"),
-        default_hours=0,
+        default_hours=168,
     )
     raw_stored["candidate_cooldown_hours"] = cand_cd["hours"]
     raw_stored["candidate_cooldown_value"] = cand_cd["value"]
     raw_stored["candidate_cooldown_unit"] = cand_cd["unit"]
+
+    has_chat_uv = updates.get("chat_cooldown_unit") is not None or updates.get("chat_cooldown_value") is not None
+    chat_cd = _normalize_cooldown(
+        cur.get("chat_cooldown_value") if has_chat_uv else None,
+        cur.get("chat_cooldown_unit") if has_chat_uv else None,
+        cur.get("chat_cooldown_hours"),
+        default_hours=168,
+    )
+    raw_stored["chat_cooldown_hours"] = chat_cd["hours"]
+    raw_stored["chat_cooldown_value"] = chat_cd["value"]
+    raw_stored["chat_cooldown_unit"] = chat_cd["unit"]
+    raw_stored["weekly_10_policy_applied"] = True
 
     # Sync overlapping role/apply/anti-spam rules into site_content so frontend /content reflects them live
     if not isinstance(getattr(store, "site_content", None), dict):
@@ -583,27 +609,46 @@ def ensure_chat_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
                 if other_role in ("admin", "super_admin"):
                     continue
                 seen.append(other_id)
+        rem = max(0, chat_limit - len(seen))
         chq = {
             "unlocked_partner_ids": seen,
-            "credits_remaining": max(0, chat_limit - len(seen)),
+            "credits_remaining": rem,
+            "cooldown_until": (datetime.now(timezone.utc) + timedelta(hours=cfg["chat_cooldown_hours"])).isoformat()
+            if rem == 0 and cfg["chat_cooldown_hours"] > 0
+            else None,
             "total_paid_unlocks": 0,
             "stripe_sessions": {},
         }
         user["chat_quota"] = chq
     else:
         chq.setdefault("unlocked_partner_ids", [])
-        if int(chq.get("total_paid_unlocks", 0)) == 0:
+        if chq.get("credits_remaining") is None:
             chq["credits_remaining"] = max(0, chat_limit - len(chq["unlocked_partner_ids"]))
-        elif chq.get("credits_remaining") is None:
-            chq["credits_remaining"] = 0
+        chq.setdefault("cooldown_until", None)
         chq.setdefault("total_paid_unlocks", 0)
         if not isinstance(chq.get("stripe_sessions"), dict):
             chq["stripe_sessions"] = {}
     return chq
 
 
+def _refresh_chat_cooldown_if_expired(chq: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """Reset weekly chat quota when chat cooldown window expires."""
+    cfg = get_monetization_config()
+    if cfg["chat_cooldown_hours"] <= 0:
+        return False
+    now = now or datetime.now(timezone.utc)
+    cooldown_dt = _parse_iso(chq.get("cooldown_until"))
+    if cooldown_dt is not None and now >= cooldown_dt:
+        if int(chq.get("credits_remaining", 0)) <= 0:
+            chq["credits_remaining"] = cfg["chat_free_partner_limit"]
+        chq["cooldown_until"] = None
+        return True
+    return False
+
+
 def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
     cfg = get_monetization_config()
+    now = datetime.now(timezone.utc)
     user = store.users.get(user_id)
     batch_size = cfg["chat_free_partner_limit"]
     if not user:
@@ -616,11 +661,22 @@ def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
             "unlocked_partner_ids": [],
             "unlock_price_usd": cfg["chat_unlock_price_usd"],
             "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
+            "cooldown_hours": cfg["chat_cooldown_hours"],
+            "cooldown_value": cfg["chat_cooldown_value"],
+            "cooldown_unit": cfg["chat_cooldown_unit"],
+            "cooldown_label": cfg["chat_cooldown_label"],
+            "cooldown_short_label": cfg["chat_cooldown_short_label"],
+            "cooldown_until": None,
+            "seconds_remaining": 0,
             "is_locked": False,
             "total_paid_unlocks": 0,
             "stripe_configured": bool(get_effective_stripe_secret()),
         }
     chq = ensure_chat_quota_record(user)
+    if _refresh_chat_cooldown_if_expired(chq, now):
+        store.save_state(immediate=False, scope="core")
+    cooldown_dt = _parse_iso(chq.get("cooldown_until"))
+    seconds_remaining = max(0, int((cooldown_dt - now).total_seconds())) if cooldown_dt and cooldown_dt > now else 0
     total_paid = int(chq.get("total_paid_unlocks", 0))
     credits_remaining = max(0, int(chq.get("credits_remaining", 0)))
     unlocked_count = len(chq.get("unlocked_partner_ids") or [])
@@ -634,6 +690,13 @@ def get_chat_quota_status(user_id: str) -> Dict[str, Any]:
         "unlocked_partner_ids": list(chq.get("unlocked_partner_ids") or []),
         "unlock_price_usd": cfg["chat_unlock_price_usd"],
         "paid_unlock_enabled": cfg["chat_paid_unlock_enabled"],
+        "cooldown_hours": cfg["chat_cooldown_hours"],
+        "cooldown_value": cfg["chat_cooldown_value"],
+        "cooldown_unit": cfg["chat_cooldown_unit"],
+        "cooldown_label": cfg["chat_cooldown_label"],
+        "cooldown_short_label": cfg["chat_cooldown_short_label"],
+        "cooldown_until": chq.get("cooldown_until"),
+        "seconds_remaining": seconds_remaining,
         "is_locked": cfg["chat_partner_quota_enabled"] and credits_remaining <= 0,
         "total_paid_unlocks": total_paid,
         "stripe_configured": bool(get_effective_stripe_secret()),
@@ -657,12 +720,15 @@ def can_access_chat_partner(user_id: str, partner_id: str, user_role: str) -> Tu
     chq = ensure_chat_quota_record(user)
     if partner_id in chq["unlocked_partner_ids"]:
         return True, True, get_chat_quota_status(user_id)
+    _refresh_chat_cooldown_if_expired(chq)
     credits = max(0, int(chq.get("credits_remaining", 0)))
     return credits > 0, False, get_chat_quota_status(user_id)
 
 
 def access_chat_partner_for_user(user_id: str, partner_id: str, user_role: str) -> Tuple[bool, bool, Dict[str, Any]]:
-    """Check & consume 1 unique chat partner slot when messaging a new partner (cap default 10)."""
+    """Check & consume 1 unique chat partner slot when messaging a new partner (weekly cycle)."""
+    cfg = get_monetization_config()
+    now = datetime.now(timezone.utc)
     allowed, already_unlocked, status = can_access_chat_partner(user_id, partner_id, user_role)
     if not allowed or already_unlocked:
         return allowed, already_unlocked, status
@@ -673,7 +739,10 @@ def access_chat_partner_for_user(user_id: str, partner_id: str, user_role: str) 
     credits = max(0, int(chq.get("credits_remaining", 0)))
     if credits > 0:
         chq["unlocked_partner_ids"].append(partner_id)
-        chq["credits_remaining"] = credits - 1
+        credits -= 1
+        chq["credits_remaining"] = credits
+        if credits == 0 and cfg["chat_cooldown_hours"] > 0 and not chq.get("cooldown_until"):
+            chq["cooldown_until"] = (now + timedelta(hours=cfg["chat_cooldown_hours"])).isoformat()
         store.save_state(immediate=False, scope="core")
         return True, False, get_chat_quota_status(user_id)
     return False, False, get_chat_quota_status(user_id)
