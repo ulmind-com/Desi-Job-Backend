@@ -130,8 +130,11 @@ async def search_candidates_for_employer(
     payload: dict = Depends(get_current_user_payload),
 ):
     """Search active job seekers by Current Location, Required Work Location, and skills/keywords."""
-    caller_role = str(payload.get("role") or "")
-    if caller_role not in ("employer", "admin", "super_admin"):
+    caller_id = str(payload.get("sub") or "")
+    caller_user = store.users.get(caller_id) or {}
+    caller_role = str(payload.get("role") or caller_user.get("role") or "")
+    caller_roles = set(caller_user.get("roles") or [])
+    if caller_role not in ("employer", "admin", "super_admin") and "employer" not in caller_roles:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only Employers / Recruiters can search candidates.",
@@ -261,8 +264,11 @@ async def unlock_candidate_contact(
     payload: dict = Depends(get_current_user_payload),
 ):
     """Unlock a candidate's full Phone & Email under backend-configurable monetization limits."""
-    caller_role = str(payload.get("role") or "")
-    if caller_role not in ("employer", "admin", "super_admin"):
+    caller_id = str(payload.get("sub") or "")
+    caller_user = store.users.get(caller_id) or {}
+    caller_role = str(payload.get("role") or caller_user.get("role") or "")
+    caller_roles = set(caller_user.get("roles") or [])
+    if caller_role not in ("employer", "admin", "super_admin") and "employer" not in caller_roles:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only Employers / Recruiters can unlock candidate contacts.",
