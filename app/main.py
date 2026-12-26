@@ -167,6 +167,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         not is_edge_ssr
         and not is_benign_public_read
         and not path.startswith("/api/v1/analytics/visit")
+        and path != "/api/v1/auth/logout"
         and (not path.startswith("/api/v1/admin") or response.status_code in (401, 403))
     ):
         try:

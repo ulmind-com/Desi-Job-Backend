@@ -1105,11 +1105,18 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         sess_timeout = 0
     return {
-        "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", False)),
+        "geo_restriction_enabled": bool(merged.get("geo_restriction_enabled", True)),
         "allowed_countries": countries or ["US"],
         "allowed_ips": ips,
         "allowed_ip_meta": clean_meta,
         "block_message": str(merged.get("block_message") or base["block_message"]).strip(),
+        "proxy_block_message": str(
+            merged.get("proxy_block_message")
+            or base.get("proxy_block_message")
+            or "Access via Proxy, VPN, Tor, or anonymized network is blocked by Desi Jobs security policy."
+        ).strip(),
+        "block_proxy_vpn": bool(merged.get("block_proxy_vpn", True)),
+        "block_datacenter_vpn": bool(merged.get("block_datacenter_vpn", True)),
         "persistent_sessions_enabled": bool(merged.get("persistent_sessions_enabled", True)),
         "session_idle_timeout_minutes": sess_timeout,
         "block_scraper_bots": bool(merged.get("block_scraper_bots", True)),
@@ -1117,6 +1124,7 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "ignore_bot_visits_in_analytics": bool(merged.get("ignore_bot_visits_in_analytics", True)),
         "blocked_bot_agents": blocked_agents,
         "blocked_bot_isps": blocked_isps,
+        "geo_proxy_policy_v1": bool(merged.get("geo_proxy_policy_v1", True)),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -1168,6 +1176,9 @@ def get_security_policy() -> Dict[str, Any]:
         "allowed_ips": pol["allowed_ips"],
         "allowed_ip_entries": entries,
         "block_message": pol["block_message"],
+        "proxy_block_message": pol["proxy_block_message"],
+        "block_proxy_vpn": pol["block_proxy_vpn"],
+        "block_datacenter_vpn": pol["block_datacenter_vpn"],
         "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
         "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
         "block_scraper_bots": pol["block_scraper_bots"],
@@ -1183,11 +1194,27 @@ def get_security_policy() -> Dict[str, Any]:
 def get_public_security_policy() -> Dict[str, Any]:
     """Return lightweight public security policy for Cloudflare Edge & middleware enforcement."""
     pol = _normalize_security_policy(store.security_policy)
+    allowed_set = set(pol["allowed_ips"])
+    proxy_ips = sorted(
+        str(ip).strip()
+        for ip, geo in (store.ip_geo_cache or {}).items()
+        if str(ip).strip()
+        and str(ip).strip() not in allowed_set
+        and isinstance(geo, dict)
+        and (
+            (pol["block_proxy_vpn"] and geo.get("proxy"))
+            or (pol["block_datacenter_vpn"] and geo.get("hosting"))
+        )
+    )
     return {
         "geo_restriction_enabled": pol["geo_restriction_enabled"],
         "allowed_countries": pol["allowed_countries"],
         "allowed_ips": pol["allowed_ips"],
         "blocked_ips": sorted(str(ip).strip() for ip in (store.blocked_ips or {}).keys() if str(ip).strip()),
+        "blocked_proxy_ips": proxy_ips[:200],
+        "block_proxy_vpn": pol["block_proxy_vpn"],
+        "block_datacenter_vpn": pol["block_datacenter_vpn"],
+        "proxy_block_message": pol["proxy_block_message"],
         "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
         "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
         "block_scraper_bots": pol["block_scraper_bots"],
@@ -1208,6 +1235,9 @@ def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") 
         "allowed_countries",
         "allowed_ips",
         "block_message",
+        "proxy_block_message",
+        "block_proxy_vpn",
+        "block_datacenter_vpn",
         "persistent_sessions_enabled",
         "session_idle_timeout_minutes",
         "block_scraper_bots",
@@ -1319,7 +1349,8 @@ async def evaluate_request_access(
     user_payload: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, str]:
     """
-    Evaluate whether an incoming request should be blocked by IP blocklist, bot/ISP rules, or geo policy.
+    Evaluate whether an incoming request should be blocked by IP blocklist, proxy/VPN/Tor detection,
+    bot/ISP rules, or non-US geo policy. Allowlisted IPs & Admin JWTs bypass cleanly.
     Returns (is_blocked, detail_message, reason_code).
     """
     norm_ip = (ip or "").strip()
@@ -1338,21 +1369,33 @@ async def evaluate_request_access(
 
     ua = (request.headers.get("user-agent") or "")
     cf_cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
+
+    # Immediate Tor / anonymized proxy header block
+    if pol.get("block_proxy_vpn") and cf_cc == "T1":
+        return (True, pol["proxy_block_message"], "proxy_blocked:tor")
+
+    geo: Optional[Dict[str, Any]] = None
+    need_geo_check = bool(pol.get("block_proxy_vpn") or pol.get("block_datacenter_vpn") or (pol.get("block_scraper_bots") and pol.get("blocked_bot_isps")))
+    if need_geo_check:
+        cached_geo = store.ip_geo_cache.get(norm_ip)
+        geo = cached_geo if (cached_geo and cached_geo.get("resolved")) else await _fetch_and_cache_geo(norm_ip, cf_cc)
+        if pol.get("block_proxy_vpn") and geo.get("proxy"):
+            return (True, pol["proxy_block_message"], "proxy_blocked:vpn_proxy")
+        if pol.get("block_datacenter_vpn") and geo.get("hosting"):
+            return (True, pol["proxy_block_message"], "proxy_blocked:datacenter_vpn")
+
     if pol.get("block_scraper_bots"):
-        # Fast path: check UA before any network geo resolution
-        bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua, None, pol)
+        # Fast path: check UA and ISP against bot/scraper rules
+        bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua, geo, pol)
         if bot_hit:
             return (True, bot_msg, bot_reason)
-        if pol.get("blocked_bot_isps"):
-            geo = store.ip_geo_cache.get(norm_ip)
-            if not geo or not geo.get("resolved"):
-                geo = await _fetch_and_cache_geo(norm_ip, cf_cc)
-            isp_hit, isp_msg, isp_reason = _match_blocked_bot(ua, geo, pol)
-            if isp_hit:
-                return (True, isp_msg, isp_reason)
 
     if pol["geo_restriction_enabled"]:
-        cc = await resolve_request_country_code(request, norm_ip)
+        cc = (
+            cf_cc
+            if (len(cf_cc) == 2 and cf_cc not in ("XX", "T1"))
+            else (str((geo or {}).get("country_code") or "").strip().upper() if geo else await resolve_request_country_code(request, norm_ip))
+        )
         allowed_countries = set(pol["allowed_countries"])
         if allowed_countries and cc and cc not in allowed_countries:
             return (True, pol["block_message"], f"country_blocked:{cc}")

@@ -408,6 +408,9 @@ class SecurityPolicyUpdateRequest(BaseModel):
     allowed_countries: Optional[List[str]] = None
     allowed_ips: Optional[List[str]] = None
     block_message: Optional[str] = None
+    proxy_block_message: Optional[str] = None
+    block_proxy_vpn: Optional[bool] = None
+    block_datacenter_vpn: Optional[bool] = None
     persistent_sessions_enabled: Optional[bool] = None
     session_idle_timeout_minutes: Optional[int] = None
     block_scraper_bots: Optional[bool] = None
@@ -517,6 +520,50 @@ async def admin_remove_allowed_ip(req: AllowIpRequest, admin: dict = Depends(req
         raise HTTPException(status_code=400, detail="Valid IP required")
     policy = remove_allowed_ip(ip, admin_email=admin.get("email", "admin"))
     return {"ok": True, "ip": ip, "security_policy": policy}
+
+
+@router.post("/security/enforce-non-us-proxy-block")
+async def admin_enforce_non_us_and_proxy_block(admin: dict = Depends(require_admin)):
+    """Immediately block all cached non-allowlisted non-US and Proxy/VPN/Datacenter IPs across the platform."""
+    pol = update_security_policy(
+        {
+            "geo_restriction_enabled": True,
+            "block_proxy_vpn": True,
+            "block_datacenter_vpn": True,
+        },
+        admin_email=admin.get("email", "admin"),
+    )
+    allowed_set = set(pol.get("allowed_ips") or [])
+    allowed_cc = set(pol.get("allowed_countries") or ["US"])
+    now_iso = datetime.now(timezone.utc).isoformat()
+    added_count = 0
+
+    for prof in store.visitor_profiles.values():
+        ip = str(prof.get("ip") or "").strip()
+        if not ip or ip in allowed_set or prof.get("user_role") in ("admin", "super_admin"):
+            continue
+        if ip.startswith(("127.", "10.", "192.168.", "::1")):
+            continue
+        cc = str(prof.get("country_code") or "").strip().upper()
+        is_proxy = bool(prof.get("proxy"))
+        is_dc = bool(prof.get("hosting"))
+        is_foreign = bool(len(cc) == 2 and cc not in ("LOCAL", "XX") and cc not in allowed_cc)
+        if (is_foreign or is_proxy or is_dc) and ip not in store.blocked_ips:
+            reason = (
+                "Blocked Proxy/VPN/Datacenter IP by administrator policy"
+                if (is_proxy or is_dc)
+                else f"Blocked non-USA country ({cc}) by administrator policy"
+            )
+            store.blocked_ips[ip] = {
+                "ip": ip,
+                "reason": reason,
+                "blocked_by": admin.get("email", "admin"),
+                "blocked_at": now_iso,
+            }
+            added_count += 1
+
+    store.save_state(immediate=True, scope="telemetry")
+    return {"ok": True, "newly_blocked_ips": added_count, "security_policy": pol}
 
 
 @router.post("/security/block-ip")

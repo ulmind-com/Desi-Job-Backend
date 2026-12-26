@@ -440,6 +440,15 @@ class InMemoryStore:
             **(raw.get("cookie_config") or {}),
         }
         raw_sec = raw.get("security_policy") or {}
+        if not raw_sec.get("geo_proxy_policy_v1"):
+            raw_sec = {
+                **raw_sec,
+                "geo_restriction_enabled": True,
+                "allowed_countries": raw_sec.get("allowed_countries") or ["US"],
+                "block_proxy_vpn": True,
+                "block_datacenter_vpn": True,
+                "geo_proxy_policy_v1": True,
+            }
         merged_sec = {
             **_default_security_policy(),
             **raw_sec,
