@@ -405,9 +405,172 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
         }))
 
     candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    all_ranked = [item[2] for item in candidates]
+    similar_profiles = all_ranked[:4]
+    similar_ids = {p["id"] for p in similar_profiles}
+    people_you_may_know = [p for p in all_ranked if p["id"] not in similar_ids][:5]
+    if not people_you_may_know:
+        people_you_may_know = all_ranked[:5]
+
     return {
         "suggestions": suggestions[:4],
-        "similar_profiles": [item[2] for item in candidates[:5]],
+        "similar_profiles": similar_profiles,
+        "people_you_may_know": people_you_may_know,
+        **_build_dynamic_profile_cards(me, is_owner=True),
+    }
+
+
+def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
+    """Shared helper for dynamic analytics, featured items, and suggested categories (zero hardcoding)."""
+    from collections import Counter
+    from app.routers.categories import _default_photo_by_name
+
+    user_id = str(target_user.get("id") or "")
+    role = str(target_user.get("role") or "job_seeker")
+    roles = set(target_user.get("roles") or [role])
+    is_employer = role == "employer" or "employer" in roles
+
+    user_resumes = [r for r in store.resumes.values() if r.get("user_id") == user_id]
+    user_resumes.sort(key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""), reverse=True)
+
+    posted_jobs = [
+        j for j in store.jobs.values()
+        if j.get("employer_id") == user_id and (is_owner or (j.get("is_active", True) and j.get("status", "approved") == "approved"))
+    ]
+    posted_jobs.sort(key=lambda j: str(j.get("created_at") or ""), reverse=True)
+    posted_job_ids = {j.get("id") for j in posted_jobs if j.get("id")}
+
+    apps_sent = sum(1 for a in store.applications.values() if a.get("user_id") == user_id)
+    apps_received = sum(1 for a in store.applications.values() if a.get("job_id") in posted_job_ids)
+    total_job_views = sum(int(j.get("views_count") or 0) for j in posted_jobs)
+    profile_views = int(target_user.get("profile_views_count") or 0)
+
+    if is_employer:
+        analytics_items = [
+            {
+                "key": "profile_views",
+                "count": profile_views,
+                "label": "profile views",
+                "description": "Discover who's viewed your hiring profile.",
+                "sublabel": "",
+                "href": f"/profile/{user_id}",
+            },
+            {
+                "key": "post_impressions",
+                "count": total_job_views,
+                "label": "job impressions",
+                "description": "Check out candidates engaging with your openings.",
+                "sublabel": f"{len(posted_jobs)} active jobs",
+                "href": "/dashboard?tab=posted_jobs" if is_owner else "/jobs",
+            },
+            {
+                "key": "applicants_received",
+                "count": apps_received,
+                "label": "applicants received",
+                "description": "Direct candidates applying across your listings.",
+                "sublabel": "",
+                "href": "/dashboard?tab=received_applicants" if is_owner else "/jobs",
+            },
+        ]
+    else:
+        combined_skills = list(
+            dict.fromkeys([
+                *(target_user.get("skills") or []),
+                *(((user_resumes[0].get("data") or {}).get("skills") or []) if user_resumes else []),
+            ])
+        )
+        analytics_items = [
+            {
+                "key": "profile_views",
+                "count": profile_views,
+                "label": "profile views",
+                "description": "Discover employers who viewed your profile.",
+                "sublabel": "",
+                "href": f"/profile/{user_id}",
+            },
+            {
+                "key": "applications_sent",
+                "count": apps_sent,
+                "label": "applications sent",
+                "description": "Track roles you applied to across the USA.",
+                "sublabel": "",
+                "href": "/dashboard?tab=applications" if is_owner else "/jobs",
+            },
+            {
+                "key": "skills_resumes",
+                "count": len(combined_skills) if combined_skills else len(user_resumes),
+                "label": "skills indexed" if combined_skills else "ATS resumes",
+                "description": "Boost visibility in employer candidate searches.",
+                "sublabel": f"{len(user_resumes)} ATS resume" + ("" if len(user_resumes) == 1 else "s"),
+                "href": "/dashboard?tab=resumes" if is_owner else "/resume-builder",
+            },
+        ]
+
+    featured_items = []
+    for j in posted_jobs[:4]:
+        loc = ", ".join(part for part in [j.get("city"), j.get("state")] if part) or "United States"
+        s_min = j.get("salary_min")
+        s_max = j.get("salary_max")
+        salary_txt = f"${s_min:,}-${s_max:,}" if s_min and s_max else (f"${s_min:,}+" if s_min else (j.get("job_type") or "Verified Opening"))
+        j_apps = sum(1 for a in store.applications.values() if a.get("job_id") == j.get("id"))
+        j_views = int(j.get("views_count") or 0)
+        featured_items.append({
+            "id": str(j.get("id") or ""),
+            "kind": "job",
+            "tag": "Job Post",
+            "title": str(j.get("title") or "Job Opening"),
+            "subtitle": f"{loc} · {salary_txt}",
+            "image_url": slim_media_ref(j.get("image_url")),
+            "metric_label": f"{j_views} views · {j_apps} applicants",
+            "href": f"/jobs?currentJobId={j.get('id')}",
+        })
+
+    if is_owner or target_user.get("open_to_work", True):
+        for r in user_resumes[:3]:
+            rdata = r.get("data") or {}
+            rskills = rdata.get("skills") or []
+            featured_items.append({
+                "id": str(r.get("id") or ""),
+                "kind": "resume",
+                "tag": "ATS Resume",
+                "title": str(r.get("title") or rdata.get("full_name") or "Saved ATS Resume"),
+                "subtitle": str(rdata.get("professional_summary") or "AI-structured US resume ready for employers.")[:110],
+                "image_url": None,
+                "metric_label": f"{len(rskills)} skills · Ready to apply",
+                "href": "/dashboard?tab=resumes" if is_owner else f"/profile/{user_id}",
+            })
+
+    by_cat_name: Counter = Counter()
+    by_cat_id: Counter = Counter()
+    for j in store.jobs.values():
+        if j.get("is_active", True) and j.get("status", "approved") == "approved":
+            if j.get("category"):
+                by_cat_name[j["category"]] += 1
+            if j.get("category_id"):
+                by_cat_id[j["category_id"]] += 1
+
+    default_photos = _default_photo_by_name()
+    suggested_cats = []
+    for cat_id, cat in store.categories.items():
+        cname = str(cat.get("name") or "")
+        if not cname:
+            continue
+        jobs_cnt = max(by_cat_name.get(cname, 0), by_cat_id.get(cat_id, 0))
+        photo_ref = cat.get("photo") or default_photos.get(cname.strip().lower(), "")
+        suggested_cats.append({
+            "id": cat_id,
+            "name": cname,
+            "slug": cat.get("slug") or cat_id,
+            "jobs_count": jobs_cnt,
+            "image_url": slim_media_ref(photo_ref),
+            "href": f"/jobs?category={cat.get('slug') or cat_id}",
+        })
+    suggested_cats.sort(key=lambda c: c["jobs_count"], reverse=True)
+
+    return {
+        "analytics": analytics_items,
+        "featured_items": featured_items[:6],
+        "suggested_categories": suggested_cats[:3],
     }
 
 
@@ -451,6 +614,60 @@ async def update_my_email_subscriptions(
     return subs
 
 
+@router.get("/{user_id}/public-insights")
+async def get_user_public_insights(
+    user_id: str,
+    viewer: Optional[dict] = Depends(get_optional_user_payload),
+):
+    """Dynamic network cards, featured jobs/resumes, analytics & categories for public profile rail (zero PII)."""
+    target = store.users.get(user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    viewer_id = str(viewer.get("sub") or "") if viewer else ""
+    is_owner = bool(viewer_id and viewer_id == user_id)
+
+    t_loc = str(target.get("location") or "").lower()
+    t_state = t_loc.split(",")[-1].strip() if "," in t_loc else ""
+    t_role = str(target.get("role") or "job_seeker")
+
+    candidates = []
+    for u in store.users.values():
+        uid = u.get("id")
+        if not uid or uid == user_id or not u.get("is_active", True):
+            continue
+        u_loc = str(u.get("location") or "")
+        score = 0
+        if t_state and t_state in u_loc.lower():
+            score += 2
+        if u.get("role") == t_role:
+            score += 1
+        if u.get("avatar_url"):
+            score += 1
+        candidates.append((score, str(u.get("created_at") or ""), {
+            "id": uid,
+            "name": u.get("name") or "Member",
+            "headline": u.get("headline") or ("Hiring Manager" if u.get("role") == "employer" else "Job Seeker"),
+            "location": u_loc if is_valid_location(u_loc) else "",
+            "avatar_url": slim_media_ref(u.get("avatar_url")),
+            "role": u.get("role") or "job_seeker",
+            "is_verified": bool(u.get("is_verified", False)),
+        }))
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    all_ranked = [item[2] for item in candidates]
+    similar_profiles = all_ranked[:4]
+    similar_ids = {p["id"] for p in similar_profiles}
+    people_you_may_know = [p for p in all_ranked if p["id"] not in similar_ids][:5]
+    if not people_you_may_know:
+        people_you_may_know = all_ranked[:5]
+
+    return {
+        "similar_profiles": similar_profiles,
+        "people_you_may_know": people_you_may_know,
+        **_build_dynamic_profile_cards(target, is_owner=is_owner),
+    }
+
+
 @router.get("/{user_id}")
 async def get_user_public_profile(
     user_id: str,
@@ -459,6 +676,10 @@ async def get_user_public_profile(
     user = store.users.get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    viewer_id_check = str(viewer.get("sub") or "") if viewer else ""
+    if viewer_id_check != user_id:
+        user["profile_views_count"] = int(user.get("profile_views_count") or 0) + 1
+        store.save_state(immediate=False, scope="core")
     posted_count = sum(1 for j in store.jobs.values() if j.get("employer_id") == user_id)
     user_resumes = [r for r in store.resumes.values() if r.get("user_id") == user_id]
     user_resumes.sort(
