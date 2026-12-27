@@ -256,7 +256,7 @@ def get_monetization_config() -> Dict[str, Any]:
         "employer_kyc_verification_required": bool(merged.get("employer_kyc_verification_required", False)),
         "featured_jobs_enabled": bool(merged.get("featured_jobs_enabled", True)),
         "featured_job_price_usd": max(1.0, float(merged.get("featured_job_price_usd") or 29.0)),
-        "default_job_expiry_days": max(0, int(merged.get("default_job_expiry_days") if merged.get("default_job_expiry_days") is not None else 30)),
+        "default_job_expiry_days": max(0, int(merged.get("default_job_expiry_days") if merged.get("default_job_expiry_days") is not None else 0)),
         "max_applications_per_job": max(0, int(merged.get("max_applications_per_job") if merged.get("max_applications_per_job") is not None else 0)),
         "early_applicant_threshold": max(1, int(merged.get("early_applicant_threshold") or 10)),
         "updated_at": merged.get("updated_at"),

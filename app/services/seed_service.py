@@ -267,7 +267,8 @@ def _default_monetization_config() -> Dict[str, Any]:
         "employer_kyc_verification_required": False,
         "featured_jobs_enabled": True,
         "featured_job_price_usd": 29.0,
-        "default_job_expiry_days": 30,
+        "default_job_expiry_days": 0,
+        "job_expiry_default_v1": True,
         "max_applications_per_job": 0,
         "early_applicant_threshold": 10,
         "updated_at": None,
@@ -541,6 +542,13 @@ class InMemoryStore:
                 "chat_cooldown_value": 1,
                 "chat_cooldown_unit": "weeks",
                 "weekly_10_policy_applied": True,
+            }
+        # One-time migration: disable legacy 30-day auto-hiding so active jobs remain listed until Admin expires or sets expiry > 0
+        if not raw_mon.get("job_expiry_default_v1"):
+            raw_mon = {
+                **raw_mon,
+                "default_job_expiry_days": 0,
+                "job_expiry_default_v1": True,
             }
         self.monetization_config = {
             **_default_monetization_config(),
