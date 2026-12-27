@@ -84,6 +84,16 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = os.path.join(os.getcwd(), "uploads")
     MAX_UPLOAD_SIZE_MB: int = 15
 
+    # API Gateway Layers (1st: Cache -> 2nd: Rate Limiter -> 3rd: Gateway & Cron Controls)
+    GATEWAY_CACHE_ENABLED: bool = os.getenv("GATEWAY_CACHE_ENABLED", "true").lower() in ("1", "true", "yes")
+    GATEWAY_CACHE_MAX_ENTRIES: int = int(os.getenv("GATEWAY_CACHE_MAX_ENTRIES", "256"))
+    RATE_LIMIT_ENABLED: bool = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in ("1", "true", "yes")
+    RATE_LIMIT_PUBLIC_GET_PER_MIN: int = int(os.getenv("RATE_LIMIT_PUBLIC_GET_PER_MIN", "120"))
+    RATE_LIMIT_AUTH_PER_MIN: int = int(os.getenv("RATE_LIMIT_AUTH_PER_MIN", "25"))
+    RATE_LIMIT_WRITE_PER_MIN: int = int(os.getenv("RATE_LIMIT_WRITE_PER_MIN", "50"))
+    ENABLE_DIGEST_SCHEDULER: bool = os.getenv("ENABLE_DIGEST_SCHEDULER", "true").lower() in ("1", "true", "yes")
+    CRON_SECRET: str = os.getenv("CRON_SECRET", "")
+
     class Config:
         env_file = ".env"
         case_sensitive = True

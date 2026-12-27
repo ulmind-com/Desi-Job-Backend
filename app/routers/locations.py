@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -205,8 +206,12 @@ async def get_us_cities(
 
 
 @router.get("/us")
-async def get_all_us_locations():
-    """Return complete state-to-cities map for all US states (51 states/DC, 16,400+ cities)."""
+async def get_all_us_locations(request: Request, response: Response):
+    """Return complete state-to-cities map for all US states (51 states/DC, 16,400+ cities) with ETag."""
+    etag = f'W/"{hashlib.sha1(f"us-locs-v1:{len(_US_LOCATIONS)}".encode("utf-8")).hexdigest()[:16]}"'
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag})
+    response.headers["ETag"] = etag
     return {"states": _US_LOCATIONS, "total_states": len(_US_LOCATIONS)}
 
 

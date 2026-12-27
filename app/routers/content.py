@@ -22,6 +22,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response, 
 from fastapi.responses import JSONResponse
 from app.core.database import db_manager
 from app.core.security import require_admin
+from app.core.cache_gateway import gateway_cache
 from app.core.config import settings
 from app.services.seed_service import store
 from app.services.cloudinary_service import upload_image
@@ -302,6 +303,7 @@ async def update_section(section: str, data: Any = Body(...), admin: dict = Depe
     await _ensure_loaded()
     cache.sections[section] = data
     await _persist(section)
+    gateway_cache.invalidate_prefixes("/api/v1/content", "/api/v1/categories")
     _audit(admin, "CONTENT_UPDATED", section)
     return {"section": section, "data": data, "updated_at": cache.updated_at}
 
@@ -312,5 +314,6 @@ async def reset_section(section: str, admin: dict = Depends(require_admin)):
     await _ensure_loaded()
     cache.sections.pop(section, None)
     await _persist(section)
+    gateway_cache.invalidate_prefixes("/api/v1/content", "/api/v1/categories")
     _audit(admin, "CONTENT_RESET", section)
     return {"section": section, "data": _merged(section), "updated_at": cache.updated_at}

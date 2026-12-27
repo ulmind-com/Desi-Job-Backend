@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, Request, Response
 from pydantic import BaseModel
+from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
 from app.schemas.job import (
     JobCreate,
@@ -214,6 +215,7 @@ async def list_jobs(
         {
             **j,
             **_sanitize_job_preview_fields(j, 220),
+            "company_logo": slim_media_ref(j.get("company_logo")),
             "responsibilities": [],
             "requirements": [],
             "benefits": [],
@@ -307,7 +309,7 @@ async def list_jobs_seo_index(
             "id": j.get("id"),
             "title": j.get("title"),
             "company": j.get("company"),
-            "company_logo": j.get("company_logo"),
+            "company_logo": slim_media_ref(j.get("company_logo")),
             "category": j.get("category"),
             "category_id": j.get("category_id"),
             **_sanitize_job_preview_fields(j, 110),
@@ -380,6 +382,7 @@ async def get_my_posted_jobs(
         if only_with_applicants and live_count <= 0:
             continue
         j_copy = j.copy()
+        j_copy["company_logo"] = slim_media_ref(j_copy.get("company_logo"))
         j_copy["applications_count"] = live_count
         j_copy["posted_at_display"] = _format_posted_at_display(j.get("created_at"))
         my_jobs.append(j_copy)

@@ -6,12 +6,14 @@ import os
 import logging
 from contextlib import asynccontextmanager
 from typing import Optional
-from fastapi import Body, FastAPI, Query, Request, Response
+from fastapi import Body, FastAPI, Header, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 
+from app.core.cache_gateway import gateway_cache, match_cache_policy, rate_limiter
 from app.core.config import settings
 from app.core.database import db_manager
 from app.core.firebase import init_firebase
@@ -57,16 +59,17 @@ async def lifespan(app: FastAPI):
     from app.services.seed_service import store
     await store.load_from_mongo()
     from app.services.digest_service import digest_scheduler_loop
-    digest_task = asyncio.create_task(digest_scheduler_loop())
+    digest_task = asyncio.create_task(digest_scheduler_loop()) if settings.ENABLE_DIGEST_SCHEDULER else None
     
     yield
     
     logger.info("Shutting down Desi Jobs Backend...")
-    digest_task.cancel()
-    try:
-        await digest_task
-    except asyncio.CancelledError:
-        pass
+    if digest_task is not None:
+        digest_task.cancel()
+        try:
+            await digest_task
+        except asyncio.CancelledError:
+            pass
     await store.flush_pending_syncs()
     await db_manager.close()
 
@@ -79,22 +82,17 @@ app = FastAPI(
     redoc_url="/redoc"
 )
 
-# GZip compression (~80% egress bandwidth savings on JSON & HTML responses)
-app.add_middleware(GZipMiddleware, minimum_size=250, compresslevel=6)
-
-# CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+gateway_cache.max_entries = max(32, int(settings.GATEWAY_CACHE_MAX_ENTRIES or 256))
+rate_limiter.public_get_per_min = max(10, int(settings.RATE_LIMIT_PUBLIC_GET_PER_MIN or 120))
+rate_limiter.auth_per_min = max(5, int(settings.RATE_LIMIT_AUTH_PER_MIN or 25))
+rate_limiter.write_per_min = max(10, int(settings.RATE_LIMIT_WRITE_PER_MIN or 50))
 
 
+# Register API Gateway middleware BEFORE GZip and CORS so execution order is:
+# CORS -> GZip -> [1. Cache/ETag -> 2. Rate Limiter -> 3. Security & Route Gateway]
 @app.middleware("http")
 async def telemetry_and_security_middleware(request: Request, call_next):
-    """Global edge-to-origin telemetry, exploit probe detection, and blocked-IP enforcement."""
+    """3-Layer API Gateway: Response Cache/304 -> Sliding-Window Rate Limiter -> Security & Router."""
     path = request.url.path or "/"
     method = request.method.upper()
 
@@ -108,7 +106,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
     if auth_hdr.lower().startswith("bearer "):
         user_payload = decode_access_token(auth_hdr.split(" ", 1)[1].strip())
 
-    # Enforce backend IP blocklist & geo-restriction unless admin, admin login, policy/bypass check, or Edge SSR
+    # 3rd-Layer Security Gate Pre-Check (blocks banned/geo/bot/proxy IPs BEFORE touching cache or app CPU)
     is_access_exempt = (
         is_edge_ssr
         or path
@@ -119,6 +117,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             "/api/v1/security/verify-email-access",
             "/api/v1/security/verify-pass",
             "/api/v1/auth/admin/login",
+            "/api/v1/digest/cron-tick",
         )
         or bool(user_payload and user_payload.get("role") in ("admin", "super_admin"))
     )
@@ -146,29 +145,116 @@ async def telemetry_and_security_middleware(request: Request, call_next):
                     "detail": block_detail or "Access blocked by Desi Jobs security policy.",
                     "reason": block_reason,
                 },
-                headers={"Access-Control-Allow-Origin": "*"},
             )
 
+    # Layer 1: Response Cache + ETag 304 Fast-Path (anonymous public GETs)
+    cache_policy = match_cache_policy(method, path) if (settings.GATEWAY_CACHE_ENABLED and not auth_hdr) else None
+    cache_key = f"{path}?{request.url.query}" if request.url.query else path
+    if cache_policy is not None:
+        cached = gateway_cache.get(cache_key)
+        if cached is not None:
+            cached_body, cached_etag, cached_cc = cached
+            inm = (request.headers.get("if-none-match") or "").strip()
+            cached_bare = cached_etag[2:].strip() if cached_etag.startswith("W/") else cached_etag
+            inm_tokens = [t.strip() for t in inm.split(",") if t.strip()] if inm else []
+            etag_matched = any(
+                tok == "*"
+                or tok == cached_etag
+                or (tok[2:].strip() if tok.startswith("W/") else tok) == cached_bare
+                for tok in inm_tokens
+            )
+            if etag_matched:
+                gateway_cache.hits_304 += 1
+                return Response(
+                    status_code=304,
+                    headers={
+                        "ETag": cached_etag,
+                        "Cache-Control": cached_cc,
+                        "X-Gateway-Cache": "HIT-304",
+                        "X-Gateway-Pipeline": "cache->ratelimit->gateway",
+                    },
+                )
+            gateway_cache.hits += 1
+            return Response(
+                content=cached_body,
+                status_code=200,
+                media_type="application/json",
+                headers={
+                    "ETag": cached_etag,
+                    "Cache-Control": cached_cc,
+                    "X-Gateway-Cache": "HIT",
+                    "X-Gateway-Pipeline": "cache->ratelimit->gateway",
+                },
+            )
+        gateway_cache.misses += 1
+
+    # Layer 2: Sliding-Window Rate Limiter (skips privileged Admin / whitelisted / Edge SSR)
+    is_privileged = bool(
+        is_edge_ssr
+        or (user_payload and user_payload.get("role") in ("admin", "super_admin"))
+        or is_email_authorized_for_bypass(user_payload.get("email") if user_payload else None)
+    )
+    rl_headers: dict[str, str] = {}
+    if settings.RATE_LIMIT_ENABLED and not is_privileged:
+        allowed, rl_limit, rl_remaining, retry_after = rate_limiter.check(ip, method, path)
+        rl_headers = {
+            "X-RateLimit-Limit": str(rl_limit),
+            "X-RateLimit-Remaining": str(rl_remaining),
+        }
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please wait a moment and try again."},
+                headers={
+                    **rl_headers,
+                    "Retry-After": str(retry_after),
+                    "X-Gateway-Pipeline": "cache->ratelimit->gateway",
+                },
+            )
+
+    # Layer 3: Forward to Route Handler
     response = await call_next(request)
 
-    # Edge / browser caching for public read-only endpoints so Cloudflare absorbs repeat bot & SSR hits
-    if method == "GET" and response.status_code in (200, 304) and "cache-control" not in response.headers:
-        if path.startswith("/api/v1/locations"):
-            response.headers["Cache-Control"] = "public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800"
-        elif path.startswith(("/api/v1/categories", "/api/v1/content")):
-            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
-        elif path == "/api/v1/analytics/cookie-config":
-            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=600, stale-while-revalidate=1800"
-        elif path == "/api/v1/billing/monetization-config":
-            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
-        elif path == "/api/v1/security/policy":
-            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=900, stale-while-revalidate=3600"
-        elif path == "/api/v1/jobs/seo-index":
-            response.headers["Cache-Control"] = "public, max-age=600, s-maxage=3600, stale-while-revalidate=7200"
-        elif path == "/api/v1/jobs/filters":
-            response.headers["Cache-Control"] = "public, max-age=300, s-maxage=1800, stale-while-revalidate=3600"
-        elif path.startswith("/api/v1/jobs") and not path.startswith("/api/v1/jobs/my"):
-            response.headers["Cache-Control"] = "public, max-age=180, s-maxage=900, stale-while-revalidate=3600"
+    if cache_policy is not None and "cache-control" not in response.headers and response.status_code in (200, 304):
+        response.headers["Cache-Control"] = cache_policy.cache_control
+
+    # Populate Layer-1 Response Cache for cacheable JSON 200 GET responses
+    if (
+        cache_policy is not None
+        and response.status_code == 200
+        and "json" in (response.headers.get("content-type") or "").lower()
+    ):
+        chunks = []
+        async for chunk in response.body_iterator:
+            chunks.append(chunk)
+        body_bytes = b"".join(chunks)
+        etag_hdr = gateway_cache.put(
+            cache_key=cache_key,
+            body=body_bytes,
+            ttl_seconds=cache_policy.ttl_seconds,
+            cache_control=cache_policy.cache_control,
+            etag=response.headers.get("etag"),
+        )
+        headers_obj = MutableHeaders(headers=dict(response.headers))
+        if "content-length" in headers_obj:
+            del headers_obj["content-length"]
+        headers_obj["etag"] = etag_hdr
+        headers_obj["cache-control"] = cache_policy.cache_control
+        headers_obj["x-gateway-cache"] = "MISS"
+        headers_obj["x-gateway-pipeline"] = "cache->ratelimit->gateway"
+        for k, v in rl_headers.items():
+            headers_obj[k] = v
+        response = Response(
+            content=body_bytes,
+            status_code=200,
+            headers=dict(headers_obj),
+            media_type=response.media_type or "application/json",
+        )
+    else:
+        response.headers.setdefault("X-Gateway-Cache", "BYPASS")
+        response.headers.setdefault("X-Gateway-Pipeline", "cache->ratelimit->gateway")
+        for k, v in rl_headers.items():
+            response.headers[k] = v
 
     # Record direct API/bot/scraper/probe traffic (skip Edge SSR, benign public reads, and admin polling)
     is_benign_public_read = method == "GET" and response.status_code in (200, 304) and (
@@ -205,6 +291,19 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             logger.debug(f"Telemetry middleware skipped: {exc}")
 
     return response
+
+
+# GZip compression (~80% egress bandwidth savings on JSON & HTML responses)
+app.add_middleware(GZipMiddleware, minimum_size=250, compresslevel=6)
+
+# CORS (Outermost wrapper so 304/403/429 responses always preserve CORS headers)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # Mount uploads static directory
 uploads_dir = settings.UPLOAD_DIR
@@ -352,3 +451,13 @@ async def verify_email_access_pass(token: Optional[str] = Query(default=None)):
     """Validate an Edge desi_access_pass cookie against current backend email allowlist."""
     email = verify_email_bypass_token(token)
     return {"valid": bool(email), "email": email}
+
+
+@app.post("/api/v1/digest/cron-tick", tags=["Security"])
+async def trigger_digest_via_external_cron(x_cron_secret: Optional[str] = Header(default=None)):
+    """Optional external EventBridge/Cron endpoint so AWS can disable in-process scheduler loops."""
+    expected = (settings.CRON_SECRET or "").strip()
+    if not expected or x_cron_secret != expected:
+        return JSONResponse(status_code=403, content={"detail": "Invalid or unconfigured CRON_SECRET."})
+    from app.services.digest_service import run_weekly_digest_dispatch
+    return await run_weekly_digest_dispatch(force=False, triggered_by="external_cron")

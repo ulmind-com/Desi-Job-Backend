@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr
+from app.core.cache_gateway import gateway_cache, rate_limiter
 from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
@@ -2196,5 +2197,9 @@ async def admin_system_health(admin: dict = Depends(require_admin)):
             "maintenance_mode_enabled": bool(mon.get("maintenance_mode_enabled", False)),
             "digest_enabled": bool(dig.get("digest_enabled", True)),
             "digest_days": dig.get("digest_days", []),
+        },
+        "gateway": {
+            "cache": gateway_cache.stats(),
+            "rate_limiter": rate_limiter.stats(),
         },
     }
