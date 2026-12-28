@@ -44,7 +44,7 @@ class JobBase(BaseModel):
     deadline: Optional[datetime] = None
 
 class JobCreate(JobBase):
-    pass
+    confirm_unique: Optional[bool] = False
 
 class JobUpdate(BaseModel):
     title: Optional[str] = None

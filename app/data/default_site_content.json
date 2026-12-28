@@ -1596,6 +1596,10 @@
     "cooldown_error_template": "Anti-spam cooldown: Please wait {wait} before posting another job opening (1 post per {minutes} minutes).",
     "reject_placeholder_text": true,
     "require_meaningful_letters": true,
+    "duplicate_block_mode": "exact_only",
+    "duplicate_allow_override": true,
+    "duplicate_ignore_inactive": true,
+    "duplicate_error_message": "This job has already been posted.",
     "blocked_placeholder_words": [
       "aa",
       "aaa",

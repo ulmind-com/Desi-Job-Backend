@@ -398,15 +398,27 @@ def _extract_json_block(raw: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+_DUP_CHECK_CACHE: Dict[str, tuple[float, int, Dict[str, Any]]] = {}
+_DUP_CACHE_TTL_SECONDS = 90
+
+
 async def analyze_duplicate_job(
     candidate: Dict[str, Any],
     existing_jobs: List[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
-    Uses deterministic pre-matching + Groq AI semantic analysis to detect whether
-    an incoming job post is a duplicate of an already-posted job.
+    Uses CMS-configurable exact matching + cached Groq AI analysis to detect duplicate job posts
+    without false-positive blocks across different cities or non-identical postings.
     """
+    import time
     from difflib import SequenceMatcher
+    from app.routers.content import get_cms_section_sync
+
+    post_cfg = get_cms_section_sync("post_job") or {}
+    dup_block_mode = str(post_cfg.get("duplicate_block_mode") or "exact_only").strip().lower()
+    allow_override = bool(post_cfg.get("duplicate_allow_override", True))
+    ignore_inactive = bool(post_cfg.get("duplicate_ignore_inactive", True))
+    dup_msg = str(post_cfg.get("duplicate_error_message") or "This job has already been posted.").strip()
 
     cand_title = _norm_text(candidate.get("title"))
     cand_company = _norm_text(candidate.get("company"))
@@ -417,19 +429,35 @@ async def analyze_duplicate_job(
 
     active_existing = [
         j for j in existing_jobs
-        if j.get("status") != "closed" and j.get("moderation_status") != "rejected"
+        if (
+            j.get("status") in ("active", "pending")
+            if ignore_inactive
+            else j.get("status") != "closed"
+        )
+        and j.get("moderation_status") != "rejected"
     ]
     if not active_existing or not cand_title:
         return {
             "is_duplicate": False,
+            "exact_match": False,
+            "hard_block": False,
+            "allow_override": allow_override,
             "confidence": 0,
             "matched_job": None,
             "reason": "No existing matching job found.",
             "message": "Unique job posting.",
         }
 
+    import hashlib
+    desc_sig = hashlib.sha1(cand_desc[:240].encode("utf-8")).hexdigest()[:8] if cand_desc else "0"
+    cache_key = f"{cand_title}|{cand_company}|{cand_city}|{cand_loc}|{cand_cat}|{desc_sig}"
+    cached = _DUP_CHECK_CACHE.get(cache_key)
+    now_ts = time.time()
+    if cached and (now_ts - cached[0]) < _DUP_CACHE_TTL_SECONDS and cached[1] == len(active_existing):
+        return cached[2]
+
     # Score candidate against existing jobs to find top closest matches
-    scored: List[tuple[float, Dict[str, Any]]] = []
+    scored: List[tuple[float, float, bool, bool, Dict[str, Any]]] = []
     for j in active_existing:
         ex_title = _norm_text(j.get("title"))
         ex_company = _norm_text(j.get("company"))
@@ -447,12 +475,15 @@ async def analyze_duplicate_job(
         desc_sim = SequenceMatcher(None, cand_desc[:240], ex_desc[:240]).ratio() if (cand_desc and ex_desc) else 0.0
 
         score = (title_sim * 0.5) + (company_sim * 0.35) + loc_bonus + cat_bonus + (desc_sim * 0.15)
-        scored.append((score, j))
+        scored.append((score, title_sim, same_city, same_loc, j))
 
-        # Guaranteed instant match for exact same company + title + city/location
-        if title_sim >= 0.90 and company_sim >= 0.85 and (same_city or same_loc or not cand_loc):
-            return {
+        # Guaranteed exact match ONLY when same title + same company + same city/location
+        if title_sim >= 0.92 and company_sim >= 0.88 and (same_city or same_loc):
+            exact_res = {
                 "is_duplicate": True,
+                "exact_match": True,
+                "hard_block": True,
+                "allow_override": allow_override,
                 "confidence": 99,
                 "matched_job": {
                     "id": j.get("id"),
@@ -463,12 +494,19 @@ async def analyze_duplicate_job(
                     "created_at": str(j.get("created_at") or ""),
                 },
                 "reason": f"Exact match with an existing posting: '{j.get('title')}' at '{j.get('company')}' ({j.get('location')}).",
-                "message": "This job has already been posted.",
+                "message": dup_msg,
             }
+            _DUP_CHECK_CACHE[cache_key] = (now_ts, len(active_existing), exact_res)
+            return exact_res
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    top_candidates = [item[1] for item in scored[:12]]
-    top_score, top_job = scored[0]
+    # Only compare against plausibly related candidates; never compare unrelated cities unless high text match
+    filtered_scored = [
+        item for item in scored
+        if (item[2] or item[3] or item[1] >= 0.65)
+    ][:8]
+    top_candidates = [item[4] for item in (filtered_scored or scored[:5])]
+    top_score, top_title_sim, top_same_city, top_same_loc, top_job = scored[0]
 
     # Ask Groq AI to evaluate semantic equivalence against the closest existing listings
     groq_key = getattr(settings, "GROQ_API_KEY", "") or os.getenv("GROQ_API_KEY", "")
@@ -498,9 +536,10 @@ async def analyze_duplicate_job(
             system_prompt = (
                 "You are an AI duplicate-job detector for Desi Jobs. "
                 "Determine whether the NEW job posting is essentially the SAME job opening as any EXISTING job posting. "
-                "Mark is_duplicate=true if it represents the same role at the same company/business and same city/area "
-                "(even if the title is worded slightly differently, e.g. 'Motel Front Desk Clerk' vs 'Front Desk & Night Auditor' at the same hotel in the same city, or minor typos/rewording). "
-                "Mark is_duplicate=false if it is a genuinely different city, different employer/store, or clearly different role. "
+                "CRITICAL RULES: "
+                "1) NEVER mark is_duplicate=true if the city/state location is different. "
+                "2) NEVER mark is_duplicate=true if the role title or employer is clearly distinct. "
+                "3) Only mark is_duplicate=true when it represents the exact same role at the same business in the SAME city/area. "
                 "Output ONLY a valid JSON object with keys: "
                 "is_duplicate (boolean), confidence (integer 0-100), matched_job_id (string or null), reason (short clear sentence)."
             )
@@ -524,7 +563,7 @@ async def analyze_duplicate_job(
                 ],
                 "temperature": 0.1,
             }
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=12.0) as client:
                 resp = await client.post(
                     getattr(settings, "GROQ_API_URL", "https://api.groq.com/openai/v1/chat/completions"),
                     headers=headers,
@@ -537,8 +576,11 @@ async def analyze_duplicate_job(
                         is_dup = bool(parsed.get("is_duplicate"))
                         matched_id = parsed.get("matched_job_id")
                         matched = next((j for j in top_candidates if j.get("id") == matched_id), top_job if is_dup else None)
-                        return {
+                        ai_res = {
                             "is_duplicate": is_dup,
+                            "exact_match": False,
+                            "hard_block": bool(is_dup and dup_block_mode == "strict_ai"),
+                            "allow_override": allow_override,
                             "confidence": int(parsed.get("confidence", 90 if is_dup else 10)),
                             "matched_job": (
                                 {
@@ -553,19 +595,27 @@ async def analyze_duplicate_job(
                                 else None
                             ),
                             "reason": parsed.get("reason") or (
-                                f"Matches existing listing '{matched.get('title')}' at '{matched.get('company')}'."
+                                f"Similar listing '{matched.get('title')}' at '{matched.get('company')}'."
                                 if (is_dup and matched)
                                 else "AI verified this as a unique job opening."
                             ),
-                            "message": "This job has already been posted." if is_dup else "Unique job posting.",
+                            "message": dup_msg if is_dup else "Unique job posting.",
                         }
+                        _DUP_CHECK_CACHE[cache_key] = (now_ts, len(active_existing), ai_res)
+                        return ai_res
         except Exception as e:
             logger.warning(f"AI duplicate check fallback used: {e}")
 
-    # Deterministic fallback if Groq API is unreachable
-    fallback_dup = top_score >= 0.85
-    return {
+    # Safe deterministic fallback: NEVER trigger false positives from city+category bonus alone
+    fallback_dup = bool(
+        (top_title_sim >= 0.90 and (top_same_city or top_same_loc))
+        or (top_score >= 0.94 and (top_same_city or top_same_loc))
+    )
+    fallback_res = {
         "is_duplicate": fallback_dup,
+        "exact_match": fallback_dup,
+        "hard_block": fallback_dup,
+        "allow_override": allow_override,
         "confidence": int(min(98, round(top_score * 100))),
         "matched_job": (
             {
@@ -584,5 +634,7 @@ async def analyze_duplicate_job(
             if fallback_dup
             else "No duplicate job detected."
         ),
-        "message": "This job has already been posted." if fallback_dup else "Unique job posting.",
+        "message": dup_msg if fallback_dup else "Unique job posting.",
     }
+    _DUP_CHECK_CACHE[cache_key] = (now_ts, len(active_existing), fallback_res)
+    return fallback_res

@@ -682,15 +682,20 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     dup = (
         await analyze_duplicate_job(req.model_dump(), list(store.jobs.values()))
         if mon_cfg.get("ai_duplicate_job_detector_enabled", True)
-        else {"is_duplicate": False}
+        else {"is_duplicate": False, "hard_block": False}
     )
-    if dup.get("is_duplicate"):
+    should_block_dup = bool(
+        dup.get("hard_block")
+        and not (dup.get("allow_override") and req.confirm_unique)
+    )
+    if should_block_dup:
         raise HTTPException(
             status_code=409,
             detail={
-                "message": "This job has already been posted.",
+                "message": dup.get("message") or "This job has already been posted.",
                 "reason": dup.get("reason"),
                 "confidence": dup.get("confidence"),
+                "allow_override": bool(dup.get("allow_override", True)),
                 "matched_job": dup.get("matched_job"),
             },
         )
@@ -699,7 +704,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     now = datetime.now(timezone.utc)
     auto_approve = bool(mon_cfg.get("auto_approve_jobs", True))
     
-    new_job = req.model_dump()
+    new_job = req.model_dump(exclude={"confirm_unique"})
     new_job.update({
         "title": clean_title,
         "company": clean_company,
