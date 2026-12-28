@@ -2,7 +2,7 @@ import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, Depends, Request, Response
 from pydantic import BaseModel
 from app.core.media import slim_media_ref
@@ -286,10 +286,10 @@ async def list_jobs_seo_index(
     request: Request,
     response: Response,
     page: int = Query(1, ge=1),
-    limit: int = Query(100, ge=1, le=250),
+    limit: int = Query(100, ge=1, le=500),
 ):
-    """Lightweight paginated index of active approved jobs for sitemaps and SEO hub pages."""
-    etag_seed = f"seo:{store.catalog_version}:{page}:{limit}:{len(store.jobs)}"
+    """Lightweight paginated index of active approved jobs + active city hubs for sitemaps, llms.txt & SEO pages."""
+    etag_seed = f"seo:v2:{store.catalog_version}:{page}:{limit}:{len(store.jobs)}"
     etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
@@ -303,6 +303,23 @@ async def list_jobs_seo_index(
         key=lambda j: j.get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
         reverse=True,
     )
+
+    city_counts: Dict[str, Dict[str, Any]] = {}
+    for j in active:
+        loc_raw = str(j.get("location") or "").strip()
+        c_raw = str(j.get("city") or (loc_raw.split(",")[0].strip() if "," in loc_raw else "")).strip()
+        s_raw = str(j.get("state") or (loc_raw.split(",")[1].replace("USA", "").strip() if "," in loc_raw else "")).strip()
+        if c_raw and len(s_raw) == 2:
+            c_slug = re.sub(r"[^a-z0-9]+", "-", f"{c_raw}-{s_raw}".lower()).strip("-")
+            if c_slug not in city_counts:
+                city_counts[c_slug] = {
+                    "slug": c_slug,
+                    "city": c_raw,
+                    "state_code": s_raw.upper(),
+                    "jobs_count": 0,
+                }
+            city_counts[c_slug]["jobs_count"] += 1
+
     paged, meta = paginate_items(active, page, limit)
     slim_items = [
         {
@@ -332,7 +349,8 @@ async def list_jobs_seo_index(
         }
         for j in paged
     ]
-    return {"items": slim_items, **meta}
+    active_cities = sorted(city_counts.values(), key=lambda x: x["jobs_count"], reverse=True)
+    return {"items": slim_items, "active_cities": active_cities[:120], **meta}
 
 
 def _format_posted_at_display(raw_dt: Any) -> Optional[str]:

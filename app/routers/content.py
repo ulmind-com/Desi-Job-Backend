@@ -114,6 +114,17 @@ async def get_cms_section(section: str) -> Dict[str, Any]:
     return val if isinstance(val, dict) else {}
 
 
+def get_cms_section_sync(section: str) -> Dict[str, Any]:
+    """Synchronous CMS read from in-memory cache/DEFAULTS for middleware and policy helpers."""
+    if not cache.loaded:
+        cache.load_file()
+    if section not in DEFAULTS:
+        val = cache.sections.get(section)
+        return val if isinstance(val, dict) else {}
+    val = _merged(section)
+    return val if isinstance(val, dict) else {}
+
+
 async def _persist(section: str) -> None:
     cache.updated_at = datetime.now(timezone.utc).isoformat()
     cache.write_file()

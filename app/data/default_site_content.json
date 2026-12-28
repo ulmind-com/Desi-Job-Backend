@@ -1616,5 +1616,51 @@
       "xxx",
       "zzz"
     ]
+  },
+  "seo_config": {
+    "enable_llms_txt": true,
+    "enable_aeo_faq_blocks": true,
+    "enable_geo_local_schema": true,
+    "indexnow_key": "hireadesi-indexnow-v1",
+    "home_seo_title": "Desi Jobs USA | Cashier, Front Desk, Odd Jobs, Cash Jobs & Indian Hiring",
+    "home_seo_description": "Find Cashier Jobs, Front Desk Jobs, Cash Jobs, Odd Jobs, Gas Station, Hotel, Restaurant & Local US Hiring across Allentown PA, NY, NJ, TX, CA & all 50 states on HireADesi.",
+    "aeo_summary": "HireADesi (Desi Jobs USA) is an American local and community job marketplace connecting job seekers directly with verified employers hiring for Cashier, Convenience Store, Gas Station, Hotel & Motel Front Desk, Housekeeping & Cleaning, Odd Jobs, Cash/Daily Pay, Back Office, Indian Restaurant & Cook, and Warehouse openings across all 50 US states.",
+    "priority_keywords": [
+      "odd jobs",
+      "odd jobs near me",
+      "cash job",
+      "cash jobs near me",
+      "cashier job",
+      "cashier jobs near me",
+      "front desk jobs",
+      "hotel front desk jobs",
+      "desi jobs",
+      "desi jobs usa",
+      "gas station jobs near me",
+      "back office jobs",
+      "part time jobs usa",
+      "jobs in allentown pa"
+    ],
+    "trusted_crawler_agents": [
+      "googlebot",
+      "google-inspectiontool",
+      "storebot-google",
+      "adsbot-google",
+      "apis-google",
+      "mediapartners-google",
+      "bingbot",
+      "msnbot",
+      "applebot",
+      "duckduckbot",
+      "gptbot",
+      "oai-searchbot",
+      "chatgpt-user",
+      "perplexitybot",
+      "perplexity-user",
+      "claudebot",
+      "claude-web",
+      "anthropic-ai",
+      "google-extended"
+    ]
   }
 }

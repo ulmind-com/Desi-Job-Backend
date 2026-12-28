@@ -1616,10 +1616,23 @@ async def get_seo_health(admin: dict = Depends(require_admin)):
         if not j.get("min_salary") and not j.get("max_salary"):
             issues.append({"job_id": j.get("id", ""), "title": title or j.get("id", ""), "issue": "No salary range provided (baseSalary omitted)"})
 
+    from app.routers.content import get_cms_section
+
+    seo_cfg = await get_cms_section("seo_config")
     return {
         "site_url": "https://hireadesi.com",
         "sitemap_url": "https://hireadesi.com/sitemap.xml",
         "robots_url": "https://hireadesi.com/robots.txt",
+        "llms_txt_url": "https://hireadesi.com/llms.txt",
+        "llms_full_url": "https://hireadesi.com/llms-full.txt",
+        "aeo_geo_status": {
+            "llms_txt_enabled": bool(seo_cfg.get("enable_llms_txt", True)),
+            "aeo_faq_blocks_enabled": bool(seo_cfg.get("enable_aeo_faq_blocks", True)),
+            "geo_local_schema_enabled": bool(seo_cfg.get("enable_geo_local_schema", True)),
+            "trusted_crawlers_count": len(seo_cfg.get("trusted_crawler_agents") or []),
+            "priority_keywords_count": len(seo_cfg.get("priority_keywords") or []),
+            "indexnow_key": str(seo_cfg.get("indexnow_key") or "hireadesi-indexnow-v1"),
+        },
         "counts": {
             "total_jobs_in_db": len(all_jobs),
             "active_indexable_jobs": len(active_jobs),
@@ -1650,6 +1663,91 @@ async def get_seo_health(admin: dict = Depends(require_admin)):
             "ga4_connected": False,
             "note": "Organic clicks, impressions, and CTR require connecting Google Search Console / GA4 OAuth credentials; zero simulated metrics are shown.",
         },
+    }
+
+
+@router.post("/seo-ping")
+async def ping_search_engines_and_verify_seo(admin: dict = Depends(require_admin)):
+    """Verify live SEO/AEO/GEO endpoints and submit priority + active job URLs via IndexNow."""
+    import httpx
+    from app.routers.content import get_cms_section
+
+    seo_cfg = await get_cms_section("seo_config")
+    indexnow_key = str(seo_cfg.get("indexnow_key") or "hireadesi-indexnow-v1").strip()
+    active_jobs = [
+        j for j in store.jobs.values()
+        if j.get("status") == "active" and j.get("moderation_status") == "approved"
+    ]
+    active_jobs.sort(
+        key=lambda j: str(j.get("updated_at") or j.get("created_at") or ""),
+        reverse=True,
+    )
+
+    priority_urls = [
+        "https://hireadesi.com/",
+        "https://hireadesi.com/jobs",
+        "https://hireadesi.com/cashier-jobs",
+        "https://hireadesi.com/cash-jobs",
+        "https://hireadesi.com/odd-jobs",
+        "https://hireadesi.com/front-desk-jobs",
+        "https://hireadesi.com/back-office-jobs",
+        "https://hireadesi.com/gas-station-jobs",
+        "https://hireadesi.com/hotel-jobs",
+        "https://hireadesi.com/restaurant-jobs",
+        "https://hireadesi.com/cleaning-jobs",
+        "https://hireadesi.com/warehouse-jobs",
+        "https://hireadesi.com/locations/allentown-pa",
+        "https://hireadesi.com/locations/pennsylvania",
+        "https://hireadesi.com/llms.txt",
+        "https://hireadesi.com/llms-full.txt",
+        "https://hireadesi.com/sitemap.xml",
+    ]
+    job_urls = [f"https://hireadesi.com/jobs/{j['id']}" for j in active_jobs[:60] if j.get("id")]
+    submit_urls = [*priority_urls, *job_urls]
+
+    checks: Dict[str, Any] = {}
+    indexnow_result: Dict[str, Any] = {"submitted": False, "status_code": None}
+    probe_headers = {"User-Agent": "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"}
+
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        for label, u in [
+            ("robots_txt", "https://hireadesi.com/robots.txt"),
+            ("sitemap_xml", "https://hireadesi.com/sitemap.xml"),
+            ("llms_txt", "https://hireadesi.com/llms.txt"),
+            ("cashier_jobs", "https://hireadesi.com/cashier-jobs"),
+            ("front_desk_jobs", "https://hireadesi.com/front-desk-jobs"),
+            ("allentown_pa", "https://hireadesi.com/locations/allentown-pa"),
+        ]:
+            try:
+                r = await client.get(u, headers=probe_headers)
+                checks[label] = {"url": u, "status": r.status_code, "ok": r.status_code == 200}
+            except Exception as exc:
+                checks[label] = {"url": u, "status": 0, "ok": False, "error": str(exc)}
+
+        if indexnow_key:
+            try:
+                r_in = await client.post(
+                    "https://api.indexnow.org/indexnow",
+                    json={
+                        "host": "hireadesi.com",
+                        "key": indexnow_key,
+                        "keyLocation": f"https://hireadesi.com/{indexnow_key}.txt",
+                        "urlList": submit_urls[:100],
+                    },
+                )
+                indexnow_result = {
+                    "submitted": r_in.status_code in (200, 202),
+                    "status_code": r_in.status_code,
+                    "urls_count": min(len(submit_urls), 100),
+                }
+            except Exception as exc:
+                indexnow_result = {"submitted": False, "error": str(exc)}
+
+    return {
+        "ok": True,
+        "urls_prepared": len(submit_urls),
+        "indexnow": indexnow_result,
+        "endpoint_checks": checks,
     }
 
 

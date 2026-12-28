@@ -1222,6 +1222,49 @@ def get_security_policy() -> Dict[str, Any]:
     }
 
 
+def _get_trusted_crawler_agents() -> List[str]:
+    from app.routers.content import get_cms_section_sync
+
+    seo_cfg = get_cms_section_sync("seo_config")
+    agents = seo_cfg.get("trusted_crawler_agents")
+    if isinstance(agents, list) and agents:
+        out = [str(a).strip().lower() for a in agents if str(a).strip()]
+        if out:
+            return out
+    return [
+        "googlebot",
+        "google-inspectiontool",
+        "storebot-google",
+        "adsbot-google",
+        "apis-google",
+        "mediapartners-google",
+        "bingbot",
+        "msnbot",
+        "applebot",
+        "duckduckbot",
+        "gptbot",
+        "oai-searchbot",
+        "chatgpt-user",
+        "perplexitybot",
+        "perplexity-user",
+        "claudebot",
+        "claude-web",
+        "anthropic-ai",
+        "google-extended",
+    ]
+
+
+def is_trusted_search_crawler(ua: str, pol: Optional[Dict[str, Any]] = None) -> bool:
+    """Allow verified search & AI answer engine crawlers (Google, Bing, OpenAI, Perplexity, Claude) to index cleanly."""
+    ua_low = (ua or "").lower()
+    if not ua_low:
+        return False
+    blocked_pats = [str(p).strip().lower() for p in ((pol or {}).get("blocked_bot_agents") or []) if str(p).strip()]
+    if any(pat in ua_low for pat in blocked_pats):
+        return False
+    return any(agent in ua_low for agent in _get_trusted_crawler_agents())
+
+
 def get_public_security_policy() -> Dict[str, Any]:
     """Return lightweight public security policy for Cloudflare Edge & middleware enforcement."""
     pol = _normalize_security_policy(store.security_policy)
@@ -1253,6 +1296,7 @@ def get_public_security_policy() -> Dict[str, Any]:
         "ignore_bot_visits_in_analytics": pol["ignore_bot_visits_in_analytics"],
         "blocked_bot_agents": pol["blocked_bot_agents"],
         "blocked_bot_isps": pol["blocked_bot_isps"],
+        "trusted_crawler_agents": _get_trusted_crawler_agents(),
         "block_message": pol["block_message"],
         "updated_at": pol["updated_at"],
     }
@@ -1547,6 +1591,10 @@ async def evaluate_request_access(
 
     ua = (request.headers.get("user-agent") or "")
     cf_cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
+
+    # Never block verified Search / AI Search Engine crawlers (Googlebot, Bingbot, GPTBot, PerplexityBot, ClaudeBot) on public GET/HEAD reads
+    if request.method in ("GET", "HEAD") and is_trusted_search_crawler(ua, pol):
+        return (False, "", "")
 
     # Immediate Tor / anonymized proxy header block
     if pol.get("block_proxy_vpn") and cf_cc == "T1":
