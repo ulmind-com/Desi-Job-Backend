@@ -199,6 +199,29 @@ def _merged(section: str) -> Any:
                 for child in children:
                     if isinstance(child, dict) and not child.get("visibility") and child.get("href") in default_vis_by_href:
                         child["visibility"] = default_vis_by_href[str(child["href"])]
+    elif section == "post_job" and isinstance(data, dict):
+        mon = getattr(store, "monetization_config", None) or {}
+        if mon.get("job_post_cooldown_minutes") is not None:
+            try:
+                mins = max(0, int(mon["job_post_cooldown_minutes"]))
+                data["job_post_cooldown_minutes"] = mins
+                data["post_cooldown_seconds"] = mins * 60
+            except (TypeError, ValueError):
+                pass
+        if mon.get("job_description_min_words") is not None:
+            try:
+                w = max(1, int(mon["job_description_min_words"]))
+                data["job_description_min_words"] = w
+                data["min_description_words"] = w
+            except (TypeError, ValueError):
+                pass
+        if mon.get("job_description_min_chars") is not None:
+            try:
+                c = max(1, int(mon["job_description_min_chars"]))
+                data["job_description_min_chars"] = c
+                data["min_description_length"] = c
+            except (TypeError, ValueError):
+                pass
     return data
 
 
