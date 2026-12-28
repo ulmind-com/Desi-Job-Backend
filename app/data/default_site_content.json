@@ -840,7 +840,7 @@
     "show_people_you_may_know": true,
     "show_you_might_like": true,
     "show_sticky_profile_bar": true,
-    "show_desktop_messaging_dock": true,
+    "show_desktop_messaging_dock": false,
     "work_preference_options": [
       "On-site",
       "Full-time",
