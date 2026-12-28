@@ -1,3 +1,4 @@
+import asyncio
 import math
 import re
 import time
@@ -15,7 +16,8 @@ _CACHE_MAX_ENTRIES = 250
 
 _OVERPASS_ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
+    "https://z.overpass-api.de/api/interpreter",
 )
 
 
@@ -97,6 +99,88 @@ def _format_osm_address(tags: Dict[str, Any], fallback_city: str, fallback_state
     return ", ".join(p for p in [street, city_state] if p)
 
 
+async def _fetch_nearby_nominatim_fallback(
+    lat: float,
+    lon: float,
+    fallback_city: str,
+    fallback_state: str,
+) -> List[Dict[str, Any]]:
+    """Fast bounded Nominatim fallback if Overpass throttles shared cloud IPs."""
+    dlon, dlat = 0.09, 0.07
+    viewbox = f"{lon - dlon},{lat + dlat},{lon + dlon},{lat - dlat}"
+    headers = {"Accept": "application/json", "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)"}
+    queries = [
+        ("gas station", "gas_station", "Gas Station"),
+        ("convenience store", "corner_store", "Corner Store / Market"),
+        ("Subway", "subway_dunkin", "Food / Cafe / QSR"),
+        ("Dunkin", "subway_dunkin", "Food / Cafe / QSR"),
+        ("hotel", "hotel", "Hotel / Motel"),
+    ]
+
+    async def _one(client: httpx.AsyncClient, q: str, ckey: str, clabel: str):
+        try:
+            r = await client.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={
+                    "q": q,
+                    "format": "jsonv2",
+                    "limit": 6,
+                    "viewbox": viewbox,
+                    "bounded": 1,
+                    "countrycodes": "us",
+                    "addressdetails": 1,
+                },
+                headers=headers,
+            )
+            if r.status_code != 200:
+                return []
+            out = []
+            for row in r.json() or []:
+                name = str(row.get("name") or "").strip()
+                if not name:
+                    continue
+                rlat = float(row["lat"])
+                rlon = float(row["lon"])
+                addr_d = row.get("address") or {}
+                road = " ".join(p for p in [addr_d.get("house_number"), addr_d.get("road")] if p).strip()
+                city = str(addr_d.get("city") or addr_d.get("town") or addr_d.get("village") or fallback_city or "").strip()
+                state = str(addr_d.get("state") or fallback_state or "").strip()
+                addr_txt = ", ".join(p for p in [road, city, state] if p)
+                out.append({
+                    "id": f"nom_{row.get('osm_type', 'n')}_{row.get('osm_id', len(out))}",
+                    "name": name,
+                    "brand": name,
+                    "category_key": ckey,
+                    "category_label": clabel,
+                    "address": addr_txt or f"{fallback_city}, {fallback_state}".strip(", "),
+                    "city": city,
+                    "state": state,
+                    "phone": "",
+                    "lat": rlat,
+                    "lon": rlon,
+                    "distance_miles": round(_haversine_miles(lat, lon, rlat, rlon), 1),
+                    "map_url": f"https://www.openstreetmap.org/?mlat={rlat}&mlon={rlon}#map=16/{rlat}/{rlon}",
+                })
+            return out
+        except Exception:
+            return []
+
+    async with httpx.AsyncClient(timeout=6.0) as client:
+        batches = await asyncio.gather(*[_one(client, q, ck, cl) for q, ck, cl in queries])
+
+    merged: List[Dict[str, Any]] = []
+    seen: set = set()
+    for b in batches:
+        for item in b:
+            dk = f"{item['name'].lower()}|{item['address'].lower()[:35]}"
+            if dk in seen:
+                continue
+            seen.add(dk)
+            merged.append(item)
+    merged.sort(key=lambda item: (item["distance_miles"], item["name"]))
+    return merged
+
+
 async def fetch_nearby_osm_businesses(
     lat: float,
     lon: float,
@@ -104,8 +188,8 @@ async def fetch_nearby_osm_businesses(
     fallback_city: str = "",
     fallback_state: str = "",
 ) -> Tuple[List[Dict[str, Any]], str]:
-    """Query OpenStreetMap Overpass API for nearby gas stations, corner stores, Subway/Dunkin & hotels."""
-    clamped_radius = max(1000, min(int(radius_meters or 8000), 25000))
+    """Query OpenStreetMap Overpass API (fast node query) with Nominatim fallback for nearby businesses."""
+    clamped_radius = max(1000, min(int(radius_meters or 8000), 15000))
     cache_key = f"{round(lat, 2)}:{round(lon, 2)}:{clamped_radius}"
     now = time.time()
     cached = _OVERPASS_CACHE.get(cache_key)
@@ -114,22 +198,21 @@ async def fetch_nearby_osm_businesses(
         return (list(cached[1]), "overpass_cache")
 
     query = f"""
-    [out:json][timeout:10];
+    [out:json][timeout:6];
     (
-      nwr["amenity"="fuel"]["name"](around:{clamped_radius},{lat},{lon});
-      nwr["shop"~"^(convenience|supermarket|grocery|beverages|alcohol|tobacco)$"]["name"](around:{clamped_radius},{lat},{lon});
-      nwr["amenity"~"^(fast_food|cafe|restaurant)$"]["brand"~"Subway|Dunkin|Dunkin'|Tropical Smoothie|7-Eleven|Wawa|Sheetz",i](around:{clamped_radius},{lat},{lon});
-      nwr["amenity"~"^(fast_food|cafe)$"]["name"~"Subway|Dunkin|Corner|Donut|Pizza|Indian",i](around:{clamped_radius},{lat},{lon});
-      nwr["tourism"~"^(hotel|motel)$"]["name"](around:{clamped_radius},{lat},{lon});
+      node["amenity"="fuel"]["name"](around:{clamped_radius},{lat},{lon});
+      node["shop"~"^(convenience|supermarket|grocery|beverages|alcohol)$"]["name"](around:{clamped_radius},{lat},{lon});
+      node["brand"~"Subway|Dunkin",i](around:{clamped_radius},{lat},{lon});
+      node["tourism"~"^(hotel|motel)$"]["name"](around:{clamped_radius},{lat},{lon});
     );
-    out center 60;
+    out body 45;
     """.strip()
 
     raw_elements: List[Dict[str, Any]] = []
     source_used = "overpass_unavailable"
     for endpoint in _OVERPASS_ENDPOINTS:
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=7.0) as client:
                 res = await client.post(
                     endpoint,
                     data={"data": query},
@@ -141,7 +224,7 @@ async def fetch_nearby_osm_businesses(
                 if res.status_code == 200:
                     payload = res.json() or {}
                     els = payload.get("elements")
-                    if isinstance(els, list):
+                    if isinstance(els, list) and els:
                         raw_elements = els
                         source_used = "overpass"
                         break
@@ -189,8 +272,14 @@ async def fetch_nearby_osm_businesses(
             "map_url": f"https://www.openstreetmap.org/?mlat={f_lat}&mlon={f_lon}#map=16/{f_lat}/{f_lon}",
         })
 
+    if not parsed:
+        nom_items = await _fetch_nearby_nominatim_fallback(lat, lon, fallback_city, fallback_state)
+        if nom_items:
+            parsed = nom_items
+            source_used = "nominatim"
+
     parsed.sort(key=lambda item: (item["distance_miles"], item["name"]))
-    if source_used == "overpass":
+    if parsed:
         _cache_put(_OVERPASS_CACHE, cache_key, (now, parsed))
     return (parsed, source_used)
 
