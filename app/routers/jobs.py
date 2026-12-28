@@ -445,6 +445,33 @@ async def get_my_job_update_requests(
     return {"requests": paged, **meta}
 
 
+def _resolve_effective_post_job_policy(cms_policy: dict, mon_cfg: dict) -> dict:
+    """Merge Admin Settings monetization overrides on top of CMS post_job rules (single backend truth)."""
+    merged = dict(cms_policy or {})
+    if mon_cfg.get("job_post_cooldown_minutes") is not None:
+        try:
+            mins = max(0, int(mon_cfg["job_post_cooldown_minutes"]))
+            merged["post_cooldown_seconds"] = mins * 60
+            merged["job_post_cooldown_minutes"] = mins
+        except (TypeError, ValueError):
+            pass
+    if mon_cfg.get("job_description_min_words") is not None:
+        try:
+            w = max(1, int(mon_cfg["job_description_min_words"]))
+            merged["min_description_words"] = w
+            merged["job_description_min_words"] = w
+        except (TypeError, ValueError):
+            pass
+    if mon_cfg.get("job_description_min_chars") is not None:
+        try:
+            c = max(1, int(mon_cfg["job_description_min_chars"]))
+            merged["min_description_length"] = c
+            merged["job_description_min_chars"] = c
+        except (TypeError, ValueError):
+            pass
+    return merged
+
+
 def _compute_post_cooldown_status(
     user_id: str,
     user_role: str,
@@ -506,11 +533,12 @@ def _format_cooldown_wait(seconds: int) -> str:
 
 @router.get("/post-status")
 async def get_post_job_status(user: dict = Depends(require_auth)):
-    """Return CMS job posting rules and active anti-spam cooldown timer for the current user."""
+    """Return CMS + Admin Settings merged job posting rules and active cooldown timer."""
     user_id = user.get("sub") or ""
     user_data = store.users.get(user_id) or {}
     user_role = (user_data.get("role") or user.get("role") or "").strip()
-    policy = await get_cms_section("post_job")
+    cms_policy = await get_cms_section("post_job")
+    policy = _resolve_effective_post_job_policy(cms_policy, get_monetization_config())
     cd = _compute_post_cooldown_status(user_id, user_role, policy)
     return {**cd, "policy": policy}
 
@@ -641,7 +669,8 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
             roles_list.append("employer")
         user_data["roles"] = roles_list
 
-    post_job_policy = await get_cms_section("post_job")
+    cms_post_policy = await get_cms_section("post_job")
+    post_job_policy = _resolve_effective_post_job_policy(cms_post_policy, mon_cfg)
     cooldown = _compute_post_cooldown_status(user_id, user_role, post_job_policy)
     if cooldown["blocked"]:
         rem = cooldown["retry_after_seconds"]

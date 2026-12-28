@@ -403,11 +403,35 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         store.site_content["auth_signup"] = auth_cms
 
     post_cms = dict(store.site_content.get("post_job") or {})
-    for pk in ("job_post_cooldown_minutes", "job_description_min_words", "job_description_min_chars"):
-        if pk in updates and updates[pk] is not None:
-            post_cms[pk] = int(updates[pk])
+    post_changed = False
+    if "job_post_cooldown_minutes" in updates and updates["job_post_cooldown_minutes"] is not None:
+        mins_val = max(0, int(updates["job_post_cooldown_minutes"]))
+        post_cms["job_post_cooldown_minutes"] = mins_val
+        post_cms["post_cooldown_seconds"] = mins_val * 60
+        post_changed = True
+    if "job_description_min_words" in updates and updates["job_description_min_words"] is not None:
+        w_val = max(1, int(updates["job_description_min_words"]))
+        post_cms["job_description_min_words"] = w_val
+        post_cms["min_description_words"] = w_val
+        post_changed = True
+    if "job_description_min_chars" in updates and updates["job_description_min_chars"] is not None:
+        c_val = max(1, int(updates["job_description_min_chars"]))
+        post_cms["job_description_min_chars"] = c_val
+        post_cms["min_description_length"] = c_val
+        post_changed = True
     if post_cms:
         store.site_content["post_job"] = post_cms
+    if post_changed:
+        try:
+            from app.routers.content import cache as content_cache
+            from app.core.cache_gateway import gateway_cache
+            cur_post_sec = dict(content_cache.sections.get("post_job") or {})
+            cur_post_sec.update(post_cms)
+            content_cache.sections["post_job"] = cur_post_sec
+            content_cache.write_file()
+            gateway_cache.invalidate_prefix("/api/v1/content")
+        except Exception:
+            pass
 
     now_iso = datetime.now(timezone.utc).isoformat()
     raw_stored["updated_at"] = now_iso
