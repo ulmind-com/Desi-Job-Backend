@@ -620,6 +620,14 @@ async def get_user_public_insights(
     viewer: Optional[dict] = Depends(get_optional_user_payload),
 ):
     """Dynamic network cards, featured jobs/resumes, analytics & categories for public profile rail (zero PII)."""
+    from app.routers.content import get_cms_section
+
+    auth_cfg = await get_cms_section("auth_signup")
+    if bool(auth_cfg.get("require_auth_for_public_profile", True)) and not viewer:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Please sign in to view member profiles.",
+        )
     target = store.users.get(user_id)
     if not target:
         raise HTTPException(status_code=404, detail="User not found")
@@ -673,6 +681,14 @@ async def get_user_public_profile(
     user_id: str,
     viewer: Optional[dict] = Depends(get_optional_user_payload),
 ):
+    from app.routers.content import get_cms_section
+
+    auth_cfg = await get_cms_section("auth_signup")
+    if bool(auth_cfg.get("require_auth_for_public_profile", True)) and not viewer:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Please sign in to view member profiles.",
+        )
     user = store.users.get(user_id)
     if not user:
         raise HTTPException(status_code=404, detail="User not found")

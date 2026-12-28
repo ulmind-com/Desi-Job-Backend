@@ -88,6 +88,21 @@ async def _ensure_loaded() -> None:
         except Exception as e:
             logger.warning(f"Could not read site_content from MongoDB: {e}")
 
+    # One-time idempotent migration: ensure logout redirects to /login and protects /profile routes
+    auth_ov = cache.sections.get("auth_signup")
+    if isinstance(auth_ov, dict) and not auth_ov.get("logout_redirect_default_v1"):
+        if not str(auth_ov.get("logout_redirect_path") or "").strip():
+            auth_ov["logout_redirect_path"] = "/login"
+        if isinstance(auth_ov.get("protected_routes_on_logout"), list):
+            for pr in ("/profile", "/resume-builder"):
+                if pr not in auth_ov["protected_routes_on_logout"]:
+                    auth_ov["protected_routes_on_logout"].append(pr)
+        if "require_auth_for_public_profile" not in auth_ov:
+            auth_ov["require_auth_for_public_profile"] = True
+        auth_ov["logout_redirect_default_v1"] = True
+        cache.sections["auth_signup"] = auth_ov
+        await _persist("auth_signup")
+
 
 async def get_cms_section(section: str) -> Dict[str, Any]:
     """Load merged CMS section (MongoDB overrides on top of default_site_content.json)."""

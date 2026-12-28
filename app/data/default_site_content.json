@@ -1557,11 +1557,14 @@
     "allow_job_seeker_post_job": true,
     "allow_employer_apply_jobs": true,
     "auto_refresh_on_logout": true,
-    "logout_redirect_path": "",
+    "logout_redirect_path": "/login",
     "strip_protected_params_on_logout": true,
+    "require_auth_for_public_profile": true,
     "protected_routes_on_logout": [
       "/dashboard",
-      "/post-job"
+      "/post-job",
+      "/profile",
+      "/resume-builder"
     ],
     "post_job_requires_employer_title": "Employer / Hiring Account Required to Post Jobs",
     "post_job_requires_employer_subtitle": "You are currently signed in as a Job Seeker (Looking for Work). Only Employer / Hiring accounts can publish job openings.",

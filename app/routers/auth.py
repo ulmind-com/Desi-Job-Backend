@@ -646,10 +646,13 @@ async def logout_session(
         terminated_by="client",
     )
     auth_cfg = await get_cms_section("auth_signup")
+    raw_redirect = str(auth_cfg.get("logout_redirect_path") or "").strip()
     return {
         "ok": True,
         "auto_refresh_on_logout": bool(auth_cfg.get("auto_refresh_on_logout", True)),
-        "logout_redirect_path": str(auth_cfg.get("logout_redirect_path") or "").strip(),
+        "logout_redirect_path": raw_redirect or "/login",
+        "require_auth_for_public_profile": bool(auth_cfg.get("require_auth_for_public_profile", True)),
         "strip_protected_params_on_logout": bool(auth_cfg.get("strip_protected_params_on_logout", True)),
-        "protected_routes": auth_cfg.get("protected_routes_on_logout") or ["/dashboard", "/post-job"],
+        "protected_routes": auth_cfg.get("protected_routes_on_logout")
+        or ["/dashboard", "/post-job", "/profile", "/resume-builder"],
     }
