@@ -222,6 +222,124 @@ async def detect_current_us_location(request: Request, response: Response):
     return await resolve_us_location_from_request(request)
 
 
+@router.get("/nearby-businesses")
+async def discover_nearby_local_businesses(
+    request: Request,
+    response: Response,
+    lat: Optional[float] = Query(None, ge=-90, le=90),
+    lon: Optional[float] = Query(None, ge=-180, le=180),
+    location: Optional[str] = Query(None, description="City, State fallback when GPS coords omitted"),
+    category: str = Query("all", description="all | gas_station | corner_store | subway_dunkin | hotel"),
+    radius_m: Optional[int] = Query(None, ge=1000, le=25000),
+):
+    """
+    Locate nearby corner stores, gas stations, Subway, Dunkin, and hotels from live GPS or detected location,
+    then match them dynamically with active Desi Jobs openings and their hiring manager / poster profiles.
+    """
+    from app.routers.content import get_cms_section
+    from app.services.nearby_business_service import (
+        attach_openings_and_posters,
+        fetch_nearby_osm_businesses,
+        geocode_us_city_state,
+    )
+
+    response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
+    cfg = await get_cms_section("nearby_businesses")
+    if cfg.get("enabled", True) is False:
+        return {
+            "enabled": False,
+            "resolved_location": {},
+            "items": [],
+            "local_openings": [],
+        }
+
+    effective_radius = int(radius_m or cfg.get("default_radius_meters") or 8000)
+    max_results = int(cfg.get("max_results") or 12)
+
+    resolved_loc: dict = {
+        "city": "",
+        "state_code": "",
+        "state_name": "",
+        "formatted": "",
+        "source": "none",
+    }
+    coords: Optional[tuple] = None
+
+    if lat is not None and lon is not None:
+        coords = (float(lat), float(lon))
+        rev = await reverse_geocode_us_location(request, response, lat=float(lat), lon=float(lon))
+        resolved_loc = {
+            "city": rev.get("city") or "",
+            "state_code": rev.get("state_code") or "",
+            "state_name": rev.get("state_name") or "",
+            "formatted": rev.get("formatted") or f"{lat:.3f}, {lon:.3f}",
+            "lat": float(lat),
+            "lon": float(lon),
+            "source": "gps",
+        }
+    elif location and location.strip():
+        loc_parts = [p.strip() for p in location.split(",") if p.strip()]
+        city_hint = loc_parts[0] if loc_parts else ""
+        state_hint = loc_parts[1].replace("USA", "").strip() if len(loc_parts) >= 2 else ""
+        matched = match_us_location(state_hint or city_hint, city_hint if state_hint else "")
+        if matched:
+            resolved_loc = {**matched, "source": "profile_location"}
+        else:
+            st_only = resolve_us_state(state_hint or city_hint)
+            resolved_loc = {
+                "city": city_hint,
+                "state_code": st_only["code"] if st_only else state_hint.upper()[:2],
+                "state_name": st_only["name"] if st_only else state_hint,
+                "formatted": location.strip(),
+                "source": "profile_location",
+            }
+        coords = await geocode_us_city_state(resolved_loc["city"], resolved_loc["state_code"])
+
+    if not coords and not resolved_loc.get("city"):
+        detected = await resolve_us_location_from_request(request)
+        if detected.get("detected"):
+            resolved_loc = {
+                "city": detected.get("city") or "",
+                "state_code": detected.get("state_code") or "",
+                "state_name": detected.get("state_name") or "",
+                "formatted": detected.get("formatted") or "",
+                "source": detected.get("source") or "ip_geo",
+            }
+            coords = await geocode_us_city_state(resolved_loc["city"], resolved_loc["state_code"])
+
+    raw_businesses: list = []
+    osm_source = "none"
+    if coords:
+        resolved_loc["lat"] = coords[0]
+        resolved_loc["lon"] = coords[1]
+        raw_businesses, osm_source = await fetch_nearby_osm_businesses(
+            lat=coords[0],
+            lon=coords[1],
+            radius_meters=effective_radius,
+            fallback_city=resolved_loc.get("city") or "",
+            fallback_state=resolved_loc.get("state_code") or "",
+        )
+
+    matched_items, local_openings = attach_openings_and_posters(
+        businesses=raw_businesses,
+        city=resolved_loc.get("city") or "",
+        state_code=resolved_loc.get("state_code") or "",
+        category_filter=category or "all",
+        max_results=max_results,
+    )
+
+    return {
+        "enabled": True,
+        "resolved_location": resolved_loc,
+        "radius_meters": effective_radius,
+        "category": category or "all",
+        "source": osm_source,
+        "items": matched_items,
+        "total_found": len(raw_businesses),
+        "local_openings": local_openings,
+    }
+
+
 @router.get("/reverse")
 async def reverse_geocode_us_location(
     request: Request,
@@ -266,3 +384,121 @@ async def reverse_geocode_us_location(
         pass
 
     return await resolve_us_location_from_request(request)
+
+
+@router.get("/nearby-businesses")
+async def discover_nearby_local_businesses(
+    request: Request,
+    response: Response,
+    lat: Optional[float] = Query(None, ge=-90, le=90),
+    lon: Optional[float] = Query(None, ge=-180, le=180),
+    location: Optional[str] = Query(None, description="City, State fallback when GPS coords omitted"),
+    category: str = Query("all", description="all | gas_station | corner_store | subway_dunkin | hotel"),
+    radius_m: Optional[int] = Query(None, ge=1000, le=25000),
+):
+    """
+    Locate nearby corner stores, gas stations, Subway, Dunkin, and hotels from live GPS or detected location,
+    then match them dynamically with active Desi Jobs openings and their hiring manager / poster profiles.
+    """
+    from app.routers.content import get_cms_section
+    from app.services.nearby_business_service import (
+        attach_openings_and_posters,
+        fetch_nearby_osm_businesses,
+        geocode_us_city_state,
+    )
+
+    response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
+    cfg = await get_cms_section("nearby_businesses")
+    if cfg.get("enabled", True) is False:
+        return {
+            "enabled": False,
+            "resolved_location": {},
+            "items": [],
+            "local_openings": [],
+        }
+
+    effective_radius = int(radius_m or cfg.get("default_radius_meters") or 8000)
+    max_results = int(cfg.get("max_results") or 12)
+
+    resolved_loc: dict = {
+        "city": "",
+        "state_code": "",
+        "state_name": "",
+        "formatted": "",
+        "source": "none",
+    }
+    coords: Optional[tuple] = None
+
+    if lat is not None and lon is not None:
+        coords = (float(lat), float(lon))
+        rev = await reverse_geocode_us_location(request, response, lat=float(lat), lon=float(lon))
+        resolved_loc = {
+            "city": rev.get("city") or "",
+            "state_code": rev.get("state_code") or "",
+            "state_name": rev.get("state_name") or "",
+            "formatted": rev.get("formatted") or f"{lat:.3f}, {lon:.3f}",
+            "lat": float(lat),
+            "lon": float(lon),
+            "source": "gps",
+        }
+    elif location and location.strip():
+        loc_parts = [p.strip() for p in location.split(",") if p.strip()]
+        city_hint = loc_parts[0] if loc_parts else ""
+        state_hint = loc_parts[1].replace("USA", "").strip() if len(loc_parts) >= 2 else ""
+        matched = match_us_location(state_hint or city_hint, city_hint if state_hint else "")
+        if matched:
+            resolved_loc = {**matched, "source": "profile_location"}
+        else:
+            st_only = resolve_us_state(state_hint or city_hint)
+            resolved_loc = {
+                "city": city_hint,
+                "state_code": st_only["code"] if st_only else state_hint.upper()[:2],
+                "state_name": st_only["name"] if st_only else state_hint,
+                "formatted": location.strip(),
+                "source": "profile_location",
+            }
+        coords = await geocode_us_city_state(resolved_loc["city"], resolved_loc["state_code"])
+
+    if not coords and not resolved_loc.get("city"):
+        detected = await resolve_us_location_from_request(request)
+        if detected.get("detected"):
+            resolved_loc = {
+                "city": detected.get("city") or "",
+                "state_code": detected.get("state_code") or "",
+                "state_name": detected.get("state_name") or "",
+                "formatted": detected.get("formatted") or "",
+                "source": detected.get("source") or "ip_geo",
+            }
+            coords = await geocode_us_city_state(resolved_loc["city"], resolved_loc["state_code"])
+
+    raw_businesses: list = []
+    osm_source = "none"
+    if coords:
+        resolved_loc["lat"] = coords[0]
+        resolved_loc["lon"] = coords[1]
+        raw_businesses, osm_source = await fetch_nearby_osm_businesses(
+            lat=coords[0],
+            lon=coords[1],
+            radius_meters=effective_radius,
+            fallback_city=resolved_loc.get("city") or "",
+            fallback_state=resolved_loc.get("state_code") or "",
+        )
+
+    matched_items, local_openings = attach_openings_and_posters(
+        businesses=raw_businesses,
+        city=resolved_loc.get("city") or "",
+        state_code=resolved_loc.get("state_code") or "",
+        category_filter=category or "all",
+        max_results=max_results,
+    )
+
+    return {
+        "enabled": True,
+        "resolved_location": resolved_loc,
+        "radius_meters": effective_radius,
+        "category": category or "all",
+        "source": osm_source,
+        "items": matched_items,
+        "total_found": len(raw_businesses),
+        "local_openings": local_openings,
+    }

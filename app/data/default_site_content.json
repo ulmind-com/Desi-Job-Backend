@@ -1662,5 +1662,27 @@
       "anthropic-ai",
       "google-extended"
     ]
+  },
+  "nearby_businesses": {
+    "enabled": true,
+    "show_under_viewers_also_viewed": true,
+    "section_heading": "Nearby Local Businesses",
+    "section_subtitle": "Corner stores, gas stations, Subway & Dunkin around your area + active openings",
+    "default_radius_meters": 8000,
+    "max_results": 10,
+    "gps_button_label": "Use Current Location",
+    "detecting_label": "Locating nearby stores...",
+    "hiring_badge_label": "Hiring Now",
+    "posted_by_prefix": "Posted by",
+    "post_opening_cta": "Post Opening",
+    "view_jobs_cta": "Find Openings",
+    "empty_notice": "Tap Use Current Location or update your city to discover nearby gas stations, corner stores, Subway & Dunkin.",
+    "business_types": [
+      { "key": "all", "label": "All Nearby" },
+      { "key": "gas_station", "label": "Gas Stations" },
+      { "key": "corner_store", "label": "Corner Stores" },
+      { "key": "subway_dunkin", "label": "Subway / Dunkin" },
+      { "key": "hotel", "label": "Hotels" }
+    ]
   }
 }

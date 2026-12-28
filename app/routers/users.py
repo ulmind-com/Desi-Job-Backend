@@ -435,7 +435,11 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
 
     posted_jobs = [
         j for j in store.jobs.values()
-        if j.get("employer_id") == user_id and (is_owner or (j.get("is_active", True) and j.get("status", "approved") == "approved"))
+        if j.get("employer_id") == user_id
+        and (
+            is_owner
+            or (j.get("status", "active") == "active" and j.get("moderation_status", "approved") == "approved")
+        )
     ]
     posted_jobs.sort(key=lambda j: str(j.get("created_at") or ""), reverse=True)
     posted_job_ids = {j.get("id") for j in posted_jobs if j.get("id")}
@@ -543,7 +547,7 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
     by_cat_name: Counter = Counter()
     by_cat_id: Counter = Counter()
     for j in store.jobs.values():
-        if j.get("is_active", True) and j.get("status", "approved") == "approved":
+        if j.get("status", "active") == "active" and j.get("moderation_status", "approved") == "approved":
             if j.get("category"):
                 by_cat_name[j["category"]] += 1
             if j.get("category_id"):
