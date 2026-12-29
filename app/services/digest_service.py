@@ -274,9 +274,11 @@ async def run_weekly_digest_dispatch(force: bool = False, triggered_by: str = "s
         "{count}", str(len(jobs))
     )
     site_origin = (getattr(settings, "FRONTEND_URL", "") or "https://hireadesi.com").rstrip("/")
-    if "localhost" in site_origin:
+    if "localhost" in site_origin or not site_origin.startswith("http"):
         site_origin = "https://hireadesi.com"
-    api_origin = (getattr(settings, "API_PUBLIC_URL", "") or "https://api.hireadesi.com").rstrip("/")
+    api_origin = (getattr(settings, "API_PUBLIC_URL", "") or "https://34-234-19-9.sslip.io").rstrip("/")
+    if not api_origin.startswith("http"):
+        api_origin = "https://34-234-19-9.sslip.io"
 
     sent_count = 0
     for u in recipients:
