@@ -16,7 +16,10 @@ class DatabaseManager:
             self.client = AsyncIOMotorClient(
                 settings.MONGODB_URI,
                 serverSelectionTimeoutMS=2500,
-                connectTimeoutMS=2500
+                connectTimeoutMS=2500,
+                maxPoolSize=5,
+                minPoolSize=1,
+                maxIdleTimeMS=60000,
             )
             # Ping to verify
             await self.client.admin.command('ping')

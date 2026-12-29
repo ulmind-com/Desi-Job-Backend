@@ -3,6 +3,7 @@ import logging
 from typing import Any, Dict, List, Optional, Union
 import httpx
 from app.core.config import settings
+from app.core.http_client import get_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -37,21 +38,22 @@ async def send_email(
         payload["reply_to"] = reply_to
 
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                RESEND_API_URL,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            )
-            data = resp.json() if resp.content else {}
-            if resp.status_code in (200, 201):
-                logger.info("Resend email sent to %s (id=%s)", recipients, data.get("id"))
-                return {"sent": True, "id": data.get("id"), "status_code": resp.status_code}
-            logger.warning("Resend API error (%s): %s", resp.status_code, resp.text)
-            return {"sent": False, "status_code": resp.status_code, "error": data or resp.text}
+        client = get_http_client()
+        resp = await client.post(
+            RESEND_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=10.0,
+        )
+        data = resp.json() if resp.content else {}
+        if resp.status_code in (200, 201):
+            logger.info("Resend email sent to %s (id=%s)", recipients, data.get("id"))
+            return {"sent": True, "id": data.get("id"), "status_code": resp.status_code}
+        logger.warning("Resend API error (%s): %s", resp.status_code, resp.text)
+        return {"sent": False, "status_code": resp.status_code, "error": data or resp.text}
     except Exception as exc:
         logger.warning("Failed sending email via Resend: %s", exc)
         return {"sent": False, "error": str(exc)}

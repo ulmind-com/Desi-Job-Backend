@@ -5,6 +5,7 @@ import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
+from app.core.http_client import get_http_client
 from app.services.seed_service import store
 
 # Bounded in-memory caches to protect external APIs and keep Render latency & bandwidth minimal
@@ -53,22 +54,23 @@ async def geocode_us_city_state(city: str, state_code: str) -> Optional[Tuple[fl
 
     query = f"{c_clean}, {s_clean}, USA" if (c_clean and s_clean) else f"{c_clean or s_clean}, USA"
     try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            res = await client.get(
-                "https://nominatim.openstreetmap.org/search",
-                params={"q": query, "format": "jsonv2", "limit": 1, "countrycodes": "us"},
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
-                },
-            )
-            if res.status_code == 200:
-                rows = res.json()
-                if isinstance(rows, list) and rows:
-                    lat = float(rows[0]["lat"])
-                    lon = float(rows[0]["lon"])
-                    _cache_put(_GEOCODE_CACHE, cache_key, (now, lat, lon))
-                    return (lat, lon)
+        client = get_http_client()
+        res = await client.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": query, "format": "jsonv2", "limit": 1, "countrycodes": "us"},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
+            },
+            timeout=5.0,
+        )
+        if res.status_code == 200:
+            rows = res.json()
+            if isinstance(rows, list) and rows:
+                lat = float(rows[0]["lat"])
+                lon = float(rows[0]["lon"])
+                _cache_put(_GEOCODE_CACHE, cache_key, (now, lat, lon))
+                return (lat, lon)
     except Exception:
         pass
     return None
@@ -165,8 +167,8 @@ async def _fetch_nearby_nominatim_fallback(
         except Exception:
             return []
 
-    async with httpx.AsyncClient(timeout=6.0) as client:
-        batches = await asyncio.gather(*[_one(client, q, ck, cl) for q, ck, cl in queries])
+    client = get_http_client()
+    batches = await asyncio.gather(*[_one(client, q, ck, cl) for q, ck, cl in queries])
 
     merged: List[Dict[str, Any]] = []
     seen: set = set()
@@ -210,24 +212,25 @@ async def fetch_nearby_osm_businesses(
 
     raw_elements: List[Dict[str, Any]] = []
     source_used = "overpass_unavailable"
+    client = get_http_client()
     for endpoint in _OVERPASS_ENDPOINTS:
         try:
-            async with httpx.AsyncClient(timeout=7.0) as client:
-                res = await client.post(
-                    endpoint,
-                    data={"data": query},
-                    headers={
-                        "Accept": "application/json",
-                        "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
-                    },
-                )
-                if res.status_code == 200:
-                    payload = res.json() or {}
-                    els = payload.get("elements")
-                    if isinstance(els, list) and els:
-                        raw_elements = els
-                        source_used = "overpass"
-                        break
+            res = await client.post(
+                endpoint,
+                data={"data": query},
+                headers={
+                    "Accept": "application/json",
+                    "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
+                },
+                timeout=7.0,
+            )
+            if res.status_code == 200:
+                payload = res.json() or {}
+                els = payload.get("elements")
+                if isinstance(els, list) and els:
+                    raw_elements = els
+                    source_used = "overpass"
+                    break
         except Exception:
             continue
 

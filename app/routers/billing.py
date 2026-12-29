@@ -6,11 +6,11 @@ import re
 from typing import Optional
 from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.core.http_client import get_http_client
 from app.core.security import require_auth
 from app.services.quota_service import (
     check_or_unlock_page,
@@ -219,12 +219,13 @@ async def create_checkout_session(
     if user_email:
         form_data["customer_email"] = user_email
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.post(
-            f"{STRIPE_API_BASE}/checkout/sessions",
-            headers={"Authorization": f"Bearer {secret_key}"},
-            data=form_data,
-        )
+    client = get_http_client()
+    resp = await client.post(
+        f"{STRIPE_API_BASE}/checkout/sessions",
+        headers={"Authorization": f"Bearer {secret_key}"},
+        data=form_data,
+        timeout=15.0,
+    )
 
     if resp.status_code >= 400:
         err_body = resp.text
@@ -263,11 +264,12 @@ async def verify_checkout_session(
     if not session_id.startswith("cs_"):
         raise HTTPException(status_code=400, detail="Invalid Stripe Checkout session ID")
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(
-            f"{STRIPE_API_BASE}/checkout/sessions/{session_id}",
-            headers={"Authorization": f"Bearer {secret_key}"},
-        )
+    client = get_http_client()
+    resp = await client.get(
+        f"{STRIPE_API_BASE}/checkout/sessions/{session_id}",
+        headers={"Authorization": f"Bearer {secret_key}"},
+        timeout=15.0,
+    )
 
     if resp.status_code >= 400:
         logger.warning(f"Stripe session retrieve failed ({resp.status_code}): {resp.text}")

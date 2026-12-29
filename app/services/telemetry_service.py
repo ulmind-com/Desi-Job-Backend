@@ -12,10 +12,10 @@ from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
-import httpx
 from fastapi import Request
 
 from app.core.config import settings
+from app.core.http_client import get_http_client
 from app.core.pagination import paginate_items
 from app.services.seed_service import _default_cookie_config, _default_security_policy, store
 
@@ -254,58 +254,59 @@ async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
     _GEO_INFLIGHT.add(ip)
     try:
         geo: Optional[Dict[str, Any]] = None
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            # Primary provider: ip-api (returns country, city, isp, org, as, hosting, proxy)
+        client = get_http_client()
+        # Primary provider: ip-api (returns country, city, isp, org, as, hosting, proxy)
+        try:
+            r = await client.get(
+                f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,regionName,city,isp,org,as,hosting,proxy,mobile,query",
+                timeout=2.0,
+            )
+            if r.status_code == 200:
+                d = r.json()
+                if d.get("status") == "success":
+                    geo = {
+                        "country": d.get("country") or cf_country or "Unknown",
+                        "country_code": d.get("countryCode") or cf_country or "",
+                        "region": d.get("regionName") or "",
+                        "city": d.get("city") or "Unknown",
+                        "isp": d.get("isp") or d.get("org") or "Unknown ISP",
+                        "org": d.get("org") or "",
+                        "asn": d.get("as") or "",
+                        "hosting": bool(d.get("hosting", False)),
+                        "proxy": bool(d.get("proxy", False)),
+                        "mobile": bool(d.get("mobile", False)),
+                        "resolved": True,
+                        "resolved_at": _now().isoformat(),
+                    }
+        except Exception:
+            pass
+
+        # Secondary fallback: ipwho.is
+        if geo is None:
             try:
-                r = await client.get(
-                    f"http://ip-api.com/json/{ip}?fields=status,country,countryCode,regionName,city,isp,org,as,hosting,proxy,mobile,query"
-                )
-                if r.status_code == 200:
-                    d = r.json()
-                    if d.get("status") == "success":
+                r2 = await client.get(f"https://ipwho.is/{ip}", timeout=2.0)
+                if r2.status_code == 200:
+                    d2 = r2.json()
+                    if d2.get("success"):
+                        conn = d2.get("connection") or {}
+                        sec = d2.get("security") or {}
+                        isp_val = conn.get("isp") or conn.get("org") or "Unknown ISP"
                         geo = {
-                            "country": d.get("country") or cf_country or "Unknown",
-                            "country_code": d.get("countryCode") or cf_country or "",
-                            "region": d.get("regionName") or "",
-                            "city": d.get("city") or "Unknown",
-                            "isp": d.get("isp") or d.get("org") or "Unknown ISP",
-                            "org": d.get("org") or "",
-                            "asn": d.get("as") or "",
-                            "hosting": bool(d.get("hosting", False)),
-                            "proxy": bool(d.get("proxy", False)),
-                            "mobile": bool(d.get("mobile", False)),
+                            "country": d2.get("country") or cf_country or "Unknown",
+                            "country_code": d2.get("country_code") or cf_country or "",
+                            "region": d2.get("region") or "",
+                            "city": d2.get("city") or "Unknown",
+                            "isp": isp_val,
+                            "org": conn.get("org") or "",
+                            "asn": str(conn.get("asn") or ""),
+                            "hosting": bool(sec.get("hosting") or any(k in isp_val.lower() for k in CLOUD_HOSTING_ISP_KEYWORDS)),
+                            "proxy": bool(sec.get("proxy") or sec.get("vpn") or sec.get("tor")),
+                            "mobile": False,
                             "resolved": True,
                             "resolved_at": _now().isoformat(),
                         }
             except Exception:
                 pass
-
-            # Secondary fallback: ipwho.is
-            if geo is None:
-                try:
-                    r2 = await client.get(f"https://ipwho.is/{ip}")
-                    if r2.status_code == 200:
-                        d2 = r2.json()
-                        if d2.get("success"):
-                            conn = d2.get("connection") or {}
-                            sec = d2.get("security") or {}
-                            isp_val = conn.get("isp") or conn.get("org") or "Unknown ISP"
-                            geo = {
-                                "country": d2.get("country") or cf_country or "Unknown",
-                                "country_code": d2.get("country_code") or cf_country or "",
-                                "region": d2.get("region") or "",
-                                "city": d2.get("city") or "Unknown",
-                                "isp": isp_val,
-                                "org": conn.get("org") or "",
-                                "asn": str(conn.get("asn") or ""),
-                                "hosting": bool(sec.get("hosting") or any(k in isp_val.lower() for k in CLOUD_HOSTING_ISP_KEYWORDS)),
-                                "proxy": bool(sec.get("proxy") or sec.get("vpn") or sec.get("tor")),
-                                "mobile": False,
-                                "resolved": True,
-                                "resolved_at": _now().isoformat(),
-                            }
-                except Exception:
-                    pass
 
         if geo:
             # Cap geo cache cleanly at 200 IPs
@@ -1678,7 +1679,7 @@ async def record_cookie_consent(
     if len(store.cookie_consents) > 500:
         store.cookie_consents = store.cookie_consents[-500:]
 
-    store.save_state()
+    _throttled_save(force=False)
     return {
         "ok": True,
         "choice": norm_choice,

@@ -3,8 +3,8 @@ import json
 import re
 from pathlib import Path
 from typing import Optional
-import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
+from app.core.http_client import get_http_client
 from app.core.pagination import paginate_items
 from app.services.telemetry_service import (
     _fetch_and_cache_geo,
@@ -350,16 +350,17 @@ async def reverse_geocode_us_location(
     """Reverse-geocode coordinates via map service and match against backend US locations map."""
     response.headers["Cache-Control"] = "private, no-store"
     try:
-        async with httpx.AsyncClient(timeout=4.0) as client:
-            res = await client.get(
-                "https://nominatim.openstreetmap.org/reverse",
-                params={"format": "jsonv2", "lat": lat, "lon": lon},
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
-                },
-            )
-            if res.status_code == 200:
+        client = get_http_client()
+        res = await client.get(
+            "https://nominatim.openstreetmap.org/reverse",
+            params={"format": "jsonv2", "lat": lat, "lon": lon},
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
+            },
+            timeout=4.0,
+        )
+        if res.status_code == 200:
                 addr = (res.json() or {}).get("address") or {}
                 cc = str(addr.get("country_code") or "").strip().upper()
                 raw_state = str(addr.get("state") or addr.get("ISO3166-2-lvl4") or "").strip()

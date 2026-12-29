@@ -577,16 +577,17 @@ class InMemoryStore:
             while getattr(self, dirty_attr):
                 setattr(self, dirty_attr, False)
                 if (time.monotonic() - self._last_file_save_ts) >= 30.0 or channel == "core":
-                    self._write_state_file(self.export_state())
+                    snapshot = self.export_state()
+                    await asyncio.to_thread(self._write_state_file, snapshot)
                     self._last_file_save_ts = time.monotonic()
                 await self.save_to_mongo(scope=channel)
         finally:
             setattr(self, task_attr, None)
             if not self._closing and getattr(self, dirty_attr) and db_manager.is_connected and db_manager.db is not None:
-                self._schedule_mongo_sync(channel, 5.0 if channel == "core" else 30.0)
+                self._schedule_mongo_sync(channel, 5.0 if channel == "core" else 60.0)
 
     def _schedule_mongo_sync(self, channel: str, delay_seconds: float) -> None:
-        if self._closing or not db_manager.is_connected or db_manager.db is None:
+        if self._closing:
             return
         task_attr = "_core_sync_task" if channel == "core" else "_telemetry_sync_task"
         if getattr(self, task_attr) is not None:
@@ -621,8 +622,8 @@ class InMemoryStore:
             scope = "all" if (flush_core and flush_tel) else ("core" if flush_core else "telemetry")
             await self.save_to_mongo(scope=scope)
 
-    def save_state(self, immediate: bool = True, bump_catalog: bool = False, scope: str = "all") -> None:
-        """Persist current store state to JSON file, bust API cache, and schedule coalesced MongoDB sync."""
+    def save_state(self, immediate: bool = False, bump_catalog: bool = False, scope: str = "core") -> None:
+        """Persist current store state with coalesced non-blocking disk & MongoDB sync + cache invalidation."""
         from app.core.cache_gateway import gateway_cache
 
         if bump_catalog:
@@ -640,19 +641,24 @@ class InMemoryStore:
         sync_telemetry = scope in ("telemetry", "all")
         now_mono = time.monotonic()
 
-        if immediate:
-            self._write_state_file(self.export_state())
-            self._last_file_save_ts = now_mono
-        elif (now_mono - self._last_file_save_ts) >= 45.0:
-            self._write_state_file(self.export_state())
-            self._last_file_save_ts = now_mono
+        has_running_loop = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            has_running_loop = False
+
+        if not has_running_loop:
+            if immediate or (now_mono - self._last_file_save_ts) >= 45.0:
+                self._write_state_file(self.export_state())
+                self._last_file_save_ts = now_mono
+            return
 
         if sync_core:
             self._core_dirty = True
-            self._schedule_mongo_sync("core", 0.5 if immediate else 15.0)
+            self._schedule_mongo_sync("core", 0.35 if immediate else 2.5)
         if sync_telemetry:
             self._telemetry_dirty = True
-            self._schedule_mongo_sync("telemetry", 2.0 if immediate else 300.0)
+            self._schedule_mongo_sync("telemetry", 1.5 if immediate else 120.0)
 
     def load_state_from_file(self) -> bool:
         if not STORE_FILE_PATH.exists():

@@ -1,0 +1,22 @@
+[Unit]
+Description=Desi Jobs FastAPI Backend Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/opt/desi-jobs-backend
+Environment="PATH=/opt/desi-jobs-backend/.venv/bin:/usr/local/bin:/usr/bin:/bin"
+EnvironmentFile=/opt/desi-jobs-backend/.env
+# Single worker preserves InMemoryStore, gateway_cache, rate_limiter & WebSocket state
+ExecStart=/opt/desi-jobs-backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1 --proxy-headers --forwarded-allow-ips=*
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

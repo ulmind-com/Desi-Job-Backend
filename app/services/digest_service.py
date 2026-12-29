@@ -273,8 +273,10 @@ async def run_weekly_digest_dispatch(force: bool = False, triggered_by: str = "s
     subject = str(cfg.get("digest_subject_template") or "New Verified Desi Jobs ({count} Openings)").replace(
         "{count}", str(len(jobs))
     )
-    site_origin = "https://hireadesi.com"
-    api_origin = "https://desi-job-backend.onrender.com"
+    site_origin = (getattr(settings, "FRONTEND_URL", "") or "https://hireadesi.com").rstrip("/")
+    if "localhost" in site_origin:
+        site_origin = "https://hireadesi.com"
+    api_origin = (getattr(settings, "API_PUBLIC_URL", "") or "https://api.hireadesi.com").rstrip("/")
 
     sent_count = 0
     for u in recipients:

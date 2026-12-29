@@ -101,7 +101,8 @@ async def mark_notifications_read(req: NotificationMarkRead, user: dict = Depend
         if n["user_id"] == user_id:
             if not ids_to_mark or n["id"] in ids_to_mark:
                 n["is_read"] = True
-                
+
+    store.save_state(immediate=False, scope="core")
     return {"message": "Notifications marked as read"}
 
 

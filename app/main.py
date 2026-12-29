@@ -17,6 +17,7 @@ from app.core.cache_gateway import gateway_cache, match_cache_policy, rate_limit
 from app.core.config import settings
 from app.core.database import db_manager
 from app.core.firebase import init_firebase
+from app.core.http_client import close_http_client
 from app.core.security import decode_access_token, verify_password
 from app.services.email_service import send_email
 from app.services.seed_service import store
@@ -71,6 +72,7 @@ async def lifespan(app: FastAPI):
         except asyncio.CancelledError:
             pass
     await store.flush_pending_syncs()
+    await close_http_client()
     await db_manager.close()
 
 app = FastAPI(
@@ -147,13 +149,18 @@ async def telemetry_and_security_middleware(request: Request, call_next):
                 },
             )
 
-    # Layer 1: Response Cache + ETag 304 Fast-Path (anonymous public GETs)
-    cache_policy = match_cache_policy(method, path) if (settings.GATEWAY_CACHE_ENABLED and not auth_hdr) else None
+    # Layer 1: Response Cache + ETag 304 Fast-Path (user-agnostic public GET routes)
+    cache_policy = match_cache_policy(method, path) if settings.GATEWAY_CACHE_ENABLED else None
+    effective_cc = (
+        "private, max-age=60, must-revalidate"
+        if (cache_policy is not None and auth_hdr)
+        else (cache_policy.cache_control if cache_policy is not None else "")
+    )
     cache_key = f"{path}?{request.url.query}" if request.url.query else path
     if cache_policy is not None:
         cached = gateway_cache.get(cache_key)
         if cached is not None:
-            cached_body, cached_etag, cached_cc = cached
+            cached_body, cached_etag, _ = cached
             inm = (request.headers.get("if-none-match") or "").strip()
             cached_bare = cached_etag[2:].strip() if cached_etag.startswith("W/") else cached_etag
             inm_tokens = [t.strip() for t in inm.split(",") if t.strip()] if inm else []
@@ -169,7 +176,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
                     status_code=304,
                     headers={
                         "ETag": cached_etag,
-                        "Cache-Control": cached_cc,
+                        "Cache-Control": effective_cc,
                         "X-Gateway-Cache": "HIT-304",
                         "X-Gateway-Pipeline": "cache->ratelimit->gateway",
                     },
@@ -181,7 +188,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
                 media_type="application/json",
                 headers={
                     "ETag": cached_etag,
-                    "Cache-Control": cached_cc,
+                    "Cache-Control": effective_cc,
                     "X-Gateway-Cache": "HIT",
                     "X-Gateway-Pipeline": "cache->ratelimit->gateway",
                 },
@@ -216,7 +223,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
     response = await call_next(request)
 
     if cache_policy is not None and "cache-control" not in response.headers and response.status_code in (200, 304):
-        response.headers["Cache-Control"] = cache_policy.cache_control
+        response.headers["Cache-Control"] = effective_cc
 
     # Populate Layer-1 Response Cache for cacheable JSON 200 GET responses
     if (
@@ -239,7 +246,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         if "content-length" in headers_obj:
             del headers_obj["content-length"]
         headers_obj["etag"] = etag_hdr
-        headers_obj["cache-control"] = cache_policy.cache_control
+        headers_obj["cache-control"] = effective_cc
         headers_obj["x-gateway-cache"] = "MISS"
         headers_obj["x-gateway-pipeline"] = "cache->ratelimit->gateway"
         for k, v in rl_headers.items():
@@ -256,15 +263,21 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         for k, v in rl_headers.items():
             response.headers[k] = v
 
-    # Record direct API/bot/scraper/probe traffic (skip Edge SSR, benign public reads, and admin polling)
+    # Record direct API/bot/scraper/probe traffic (skip Edge SSR, benign public/client reads, and admin polling; VisitTracker covers frontend telemetry)
     is_benign_public_read = method == "GET" and response.status_code in (200, 304) and (
         path.startswith((
             "/api/v1/content",
             "/api/v1/locations",
             "/api/v1/analytics/cookie-config",
             "/api/v1/billing/monetization-config",
+            "/api/v1/billing/quota",
             "/api/v1/categories",
             "/api/v1/security/policy",
+            "/api/v1/auth/me",
+            "/api/v1/users/me",
+            "/api/v1/notifications",
+            "/api/v1/chat",
+            "/api/v1/resumes/my",
         ))
         or ((path == "/api/v1/jobs" or path.startswith("/api/v1/jobs/")) and not path.startswith("/api/v1/jobs/my"))
     )

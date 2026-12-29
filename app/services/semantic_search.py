@@ -1,10 +1,11 @@
 import json
 import logging
 import re
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
-import httpx
 from app.core.config import settings
+from app.core.http_client import get_http_client
 
 logger = logging.getLogger(__name__)
 
@@ -287,8 +288,9 @@ US_STATE_NAME_TO_CODE = {
     "wisconsin": "WI", "wyoming": "WY", "district of columbia": "DC",
 }
 
-# In-memory cache of AI semantic query expansions: normalized_query -> list of terms
-_AI_QUERY_CACHE: Dict[str, List[str]] = {}
+# Bounded LRU cache of AI semantic query expansions: normalized_query -> list of terms
+_AI_QUERY_CACHE: "OrderedDict[str, List[str]]" = OrderedDict()
+_AI_QUERY_CACHE_MAX = 500
 
 
 def _extract_tokens(text: str) -> List[str]:
@@ -341,6 +343,7 @@ async def _ai_semantic_expand(query: str) -> List[str]:
     if not norm or len(norm) < 3:
         return []
     if norm in _AI_QUERY_CACHE:
+        _AI_QUERY_CACHE.move_to_end(norm)
         return _AI_QUERY_CACHE[norm]
 
     api_key = getattr(settings, "GROQ_API_KEY", "")
@@ -355,33 +358,36 @@ async def _ai_semantic_expand(query: str) -> List[str]:
         '["convenience store", "gas station", "cashier", "clerk", "c-store"]). Output JSON only.'
     )
     try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
-            resp = await client.post(
-                settings.GROQ_API_URL,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": settings.GROQ_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "temperature": 0.1,
-                    "max_tokens": 120,
-                    "response_format": {"type": "json_object"},
-                },
-            )
-            if resp.status_code != 200:
-                return []
-            data = resp.json()
-            content = data.get("choices", [{}])[0].get("message", {}).get("content", "{}")
-            parsed = json.loads(content)
-            terms = [
-                str(t).strip().lower()
-                for t in (parsed.get("terms") or [])
-                if isinstance(t, str) and len(t.strip()) >= 2
-            ][:8]
-            _AI_QUERY_CACHE[norm] = terms
-            return terms
+        client = get_http_client()
+        resp = await client.post(
+            settings.GROQ_API_URL,
+            headers={
+                "Authorization": f"Bearer {api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.GROQ_MODEL,
+                "messages": [{"role": "user", "content": prompt}],
+                "temperature": 0.1,
+                "max_tokens": 120,
+                "response_format": {"type": "json_object"},
+            },
+            timeout=2.5,
+        )
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        content = data.get("choices", [{}])[0].get("message", {}).get("content", "{}")
+        parsed = json.loads(content)
+        terms = [
+            str(t).strip().lower()
+            for t in (parsed.get("terms") or [])
+            if isinstance(t, str) and len(t.strip()) >= 2
+        ][:8]
+        _AI_QUERY_CACHE[norm] = terms
+        while len(_AI_QUERY_CACHE) > _AI_QUERY_CACHE_MAX:
+            _AI_QUERY_CACHE.popitem(last=False)
+        return terms
     except Exception as e:
         logger.debug(f"Semantic expansion fallback for '{norm}': {e}")
         return []

@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     # Server & CORS
     PORT: int = 8000
     HOST: str = "0.0.0.0"
+    API_PUBLIC_URL: str = os.getenv("API_PUBLIC_URL", "https://34-234-19-9.sslip.io")
     FRONTEND_URL: str = "http://localhost:3000"
     ADMIN_URL: str = "http://localhost:3001"
     CORS_ORIGINS: List[str] = [
