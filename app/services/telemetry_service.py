@@ -1150,9 +1150,9 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         ).strip(),
         "block_proxy_vpn": bool(merged.get("block_proxy_vpn", True)),
         "block_datacenter_vpn": bool(merged.get("block_datacenter_vpn", True)),
-        "auto_ban_vpn_ips": bool(merged.get("auto_ban_vpn_ips", True)),
-        "auto_ban_non_us_ips": bool(merged.get("auto_ban_non_us_ips", True)),
-        "auto_ban_scanners": bool(merged.get("auto_ban_scanners", True)),
+        "auto_ban_vpn_ips": bool(merged.get("auto_ban_vpn_ips", False)),
+        "auto_ban_non_us_ips": bool(merged.get("auto_ban_non_us_ips", False)),
+        "auto_ban_scanners": bool(merged.get("auto_ban_scanners", False)),
         "persistent_sessions_enabled": bool(merged.get("persistent_sessions_enabled", True)),
         "session_idle_timeout_minutes": sess_timeout,
         "block_scraper_bots": bool(merged.get("block_scraper_bots", True)),
@@ -1163,6 +1163,7 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "geo_proxy_policy_v1": bool(merged.get("geo_proxy_policy_v1", True)),
         "vpn_anti_spy_v3": bool(merged.get("vpn_anti_spy_v3", True)),
         "usa_only_shield_v4": bool(merged.get("usa_only_shield_v4", True)),
+        "admin_controlled_block_v5": bool(merged.get("admin_controlled_block_v5", True)),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -1692,27 +1693,27 @@ async def check_ip_access(
         return {"allowed": True, "reason": "trusted_crawler"}
 
     cf_cc = (cf_country or "").strip().upper()
+    if pol.get("auto_ban_vpn_ips", False) and cf_cc == "T1":
+        _auto_ban_offending_ip(norm_ip, "Auto-blocked Tor exit node", "Tor exit node", pol)
     if pol.get("block_proxy_vpn") and cf_cc == "T1":
-        if pol.get("auto_ban_vpn_ips", True):
-            _auto_ban_offending_ip(norm_ip, "Auto-blocked Tor exit node", "Tor exit node", pol)
         return {"allowed": False, "reason": "proxy_blocked:tor", "message": pol["proxy_block_message"]}
 
     edge_geo = {"isp": cf_org, "org": cf_org, "asn": cf_asn}
     edge_kw = _match_blocked_isp(edge_geo, pol)
     if (pol.get("block_proxy_vpn") or pol.get("block_datacenter_vpn")) and edge_kw:
         msg_reason = f"Auto-blocked VPN/Datacenter ISP ({cf_org or edge_kw})"
-        if pol.get("auto_ban_vpn_ips", True):
+        if pol.get("auto_ban_vpn_ips", False):
             _auto_ban_offending_ip(norm_ip, msg_reason, f"Blocked Datacenter/VPN ({edge_kw})", pol)
         return {"allowed": False, "reason": f"isp_blocked:{edge_kw}", "message": pol["proxy_block_message"]}
 
     if pol.get("block_scraper_bots"):
         bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua_str, edge_geo, pol)
         if bot_hit:
-            if pol.get("auto_ban_scanners", True):
+            if pol.get("auto_ban_scanners", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked scraper/bot ({bot_reason})", bot_reason, pol)
             return {"allowed": False, "reason": bot_reason, "message": bot_msg}
 
-    if pol.get("auto_ban_scanners", True) and SUSPICIOUS_PATH_PATTERNS.search(path or ""):
+    if pol.get("auto_ban_scanners", False) and SUSPICIOUS_PATH_PATTERNS.search(path or ""):
         _auto_ban_offending_ip(norm_ip, f"Auto-blocked recon probe ({path})", f"Suspicious path probe ({path})", pol)
         return {"allowed": False, "reason": "scanner_probe", "message": pol["block_message"]}
 
@@ -1733,7 +1734,7 @@ async def check_ip_access(
         )
         if is_vpn_dc:
             isp_lbl = geo.get("isp") or isp_kw or ("Proxy/VPN" if geo.get("proxy") else "Datacenter")
-            if pol.get("auto_ban_vpn_ips", True):
+            if pol.get("auto_ban_vpn_ips", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked VPN/Datacenter ({isp_lbl})", f"VPN/Datacenter IP ({isp_lbl})", pol)
             return {"allowed": False, "reason": "proxy_blocked:vpn_datacenter", "message": pol["proxy_block_message"]}
 
@@ -1745,7 +1746,7 @@ async def check_ip_access(
         )
         allowed_countries = set(pol["allowed_countries"])
         if allowed_countries and cc and cc not in allowed_countries:
-            if pol.get("auto_ban_non_us_ips", True):
+            if pol.get("auto_ban_non_us_ips", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked outside USA ({cc})", f"Geo Blocked ({cc})", pol)
             return {"allowed": False, "reason": f"country_blocked:{cc}", "message": pol["block_message"]}
 
@@ -1858,7 +1859,7 @@ async def record_edge_block_event(
 
     is_vpn_reason = any(k in (reason or "").lower() for k in ("proxy", "vpn", "datacenter", "isp_blocked", "tor"))
     is_geo_reason = "country_blocked" in (reason or "").lower() or "non_us" in (reason or "").lower()
-    if (is_vpn_reason and pol.get("auto_ban_vpn_ips", True)) or (is_geo_reason and pol.get("auto_ban_non_us_ips", True)):
+    if (is_vpn_reason and pol.get("auto_ban_vpn_ips", False)) or (is_geo_reason and pol.get("auto_ban_non_us_ips", False)):
         _auto_ban_offending_ip(norm_ip, label, label, pol)
     else:
         _throttled_save(force=False)
@@ -1903,13 +1904,13 @@ async def evaluate_request_access(
     if request.method in ("GET", "HEAD") and is_trusted_search_crawler(ua, pol):
         return (False, "", "")
 
-    if pol.get("auto_ban_scanners", True) and SUSPICIOUS_PATH_PATTERNS.search(req_path):
+    if pol.get("auto_ban_scanners", False) and SUSPICIOUS_PATH_PATTERNS.search(req_path):
         _auto_ban_offending_ip(norm_ip, f"Auto-blocked recon probe ({req_path})", f"Suspicious probe ({req_path})", pol)
         return (True, pol["block_message"], "scanner_probe")
 
     # Immediate Tor / anonymized proxy header block
     if pol.get("block_proxy_vpn") and cf_cc == "T1":
-        if pol.get("auto_ban_vpn_ips", True):
+        if pol.get("auto_ban_vpn_ips", False):
             _auto_ban_offending_ip(norm_ip, "Auto-blocked Tor exit node", "Tor exit node", pol)
         return (True, pol["proxy_block_message"], "proxy_blocked:tor")
 
@@ -1921,12 +1922,12 @@ async def evaluate_request_access(
         isp_kw = _match_blocked_isp(geo, pol)
         if pol.get("block_proxy_vpn") and (geo.get("proxy") or isp_kw is not None):
             isp_lbl = geo.get("isp") or isp_kw or "Proxy/VPN"
-            if pol.get("auto_ban_vpn_ips", True):
+            if pol.get("auto_ban_vpn_ips", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked VPN/Proxy ({isp_lbl})", f"VPN/Proxy ({isp_lbl})", pol)
             return (True, pol["proxy_block_message"], "proxy_blocked:vpn_proxy")
         if pol.get("block_datacenter_vpn") and (geo.get("hosting") or isp_kw is not None):
             isp_lbl = geo.get("isp") or isp_kw or "Datacenter"
-            if pol.get("auto_ban_vpn_ips", True):
+            if pol.get("auto_ban_vpn_ips", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked Datacenter VPN ({isp_lbl})", f"Datacenter ({isp_lbl})", pol)
             return (True, pol["proxy_block_message"], "proxy_blocked:datacenter_vpn")
 
@@ -1934,7 +1935,7 @@ async def evaluate_request_access(
         # Fast path: check UA and ISP against bot/scraper rules
         bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua, geo, pol)
         if bot_hit:
-            if pol.get("auto_ban_scanners", True):
+            if pol.get("auto_ban_scanners", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked bot/scraper ({bot_reason})", bot_reason, pol)
             return (True, bot_msg, bot_reason)
 
@@ -1946,7 +1947,7 @@ async def evaluate_request_access(
         )
         allowed_countries = set(pol["allowed_countries"])
         if allowed_countries and cc and cc not in allowed_countries:
-            if pol.get("auto_ban_non_us_ips", True):
+            if pol.get("auto_ban_non_us_ips", False):
                 _auto_ban_offending_ip(norm_ip, f"Auto-blocked outside USA ({cc})", f"Geo Blocked ({cc})", pol)
             return (True, pol["block_message"], f"country_blocked:{cc}")
 
