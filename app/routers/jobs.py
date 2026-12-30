@@ -172,16 +172,20 @@ async def list_jobs(
                 continue
 
         if category and category.lower() != "all":
-            if job.get("category", "").lower() != category.lower() and job.get("category_id", "").lower() != category.lower():
+            job_cat = str(job.get("category") or "").lower()
+            job_cat_id = str(job.get("category_id") or "").lower()
+            if job_cat != category.lower() and job_cat_id != category.lower():
                 continue
 
         if country and country.lower() != "all":
-            if country.lower() not in job.get("country", "").lower() and country.lower() not in job.get("location", "").lower():
+            job_country = str(job.get("country") or "").lower()
+            job_loc = str(job.get("location") or "").lower()
+            if country.lower() not in job_country and country.lower() not in job_loc:
                 continue
 
         if state and state.lower() != "all":
-            loc_str = job.get("location", "")
-            job_state = job.get("state", "")
+            loc_str = str(job.get("location") or "")
+            job_state = str(job.get("state") or "")
             if resolved_state:
                 code_pat = rf"\b{re.escape(resolved_state['code'])}\b"
                 name_lower = resolved_state["name"].lower()
@@ -196,27 +200,29 @@ async def list_jobs(
                 continue
 
         if city and city.lower() != "all":
-            if city.lower() not in job.get("city", "").lower() and city.lower() not in job.get("location", "").lower():
+            job_city = str(job.get("city") or "").lower()
+            job_loc = str(job.get("location") or "").lower()
+            if city.lower() not in job_city and city.lower() not in job_loc:
                 continue
 
         if work_mode and work_mode.lower() != "all":
-            if job.get("work_mode", "").lower() != work_mode.lower():
+            if str(job.get("work_mode") or "").lower() != work_mode.lower():
                 continue
 
         if employment_type and employment_type.lower() != "all":
-            if job.get("employment_type", "").lower() != employment_type.lower():
+            if str(job.get("employment_type") or "").lower() != employment_type.lower():
                 continue
 
         if salary_period and salary_period.lower() != "all":
-            if job.get("salary_period", "").lower() != salary_period.lower():
+            if str(job.get("salary_period") or "").lower() != salary_period.lower():
                 continue
 
         if min_salary:
-            if float(job.get("max_salary", 0)) < float(min_salary):
+            if float(job.get("max_salary") or 0) < float(min_salary):
                 continue
 
         if experience_level and experience_level.lower() != "all":
-            if job.get("experience_level", "").lower() != experience_level.lower():
+            if str(job.get("experience_level") or "").lower() != experience_level.lower():
                 continue
 
         skill_score = 0.0

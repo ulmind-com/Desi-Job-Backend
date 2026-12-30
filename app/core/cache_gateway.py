@@ -88,7 +88,7 @@ def match_cache_policy(method: str, path: str) -> Optional[CachePolicy]:
     # Single job detail has per-user contact masking / quota metering; cache only /jobs list, /filters, /seo-index
     if path.startswith("/api/v1/jobs/") and not path.startswith(("/api/v1/jobs/filters", "/api/v1/jobs/seo-index")):
         return None
-    if path in ("/api/v1/locations/detect", "/api/v1/locations/reverse"):
+    if path in ("/api/v1/locations/detect", "/api/v1/locations/reverse", "/api/v1/locations/nearby-businesses"):
         return None
     for prefix, policy in _PUBLIC_CACHE_POLICIES:
         if path == prefix or path.startswith(prefix):
