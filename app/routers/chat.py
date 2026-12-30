@@ -144,6 +144,11 @@ def _enrich_message_for_admin(msg: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _conversation_has_valid_participants(conv: Dict[str, Any]) -> bool:
+    participants = [str(pid) for pid in (conv.get("participants") or []) if pid]
+    return bool(participants) and all(pid in store.users for pid in participants)
+
+
 def _serialize_conversation(conv: Dict[str, Any], viewer_id: str) -> Dict[str, Any]:
     participants = conv.get("participants") or []
     other_id = next((pid for pid in participants if pid != viewer_id), viewer_id)
@@ -363,7 +368,10 @@ async def list_my_conversations(
     user: dict = Depends(require_auth),
 ):
     user_id = str(user.get("sub") or "")
-    mine = [c for c in store.conversations.values() if user_id in (c.get("participants") or [])]
+    mine = [
+        c for c in store.conversations.values()
+        if user_id in (c.get("participants") or []) and _conversation_has_valid_participants(c)
+    ]
     mine.sort(key=lambda c: str(c.get("last_message_at") or c.get("created_at") or ""), reverse=True)
     total_unread = sum(int((c.get("unread") or {}).get(user_id, 0)) for c in mine)
     paged_convs, meta = paginate_items(mine, page, limit)
@@ -377,7 +385,7 @@ async def get_chat_unread_count(user: dict = Depends(require_auth)):
     total = sum(
         int((c.get("unread") or {}).get(user_id, 0))
         for c in store.conversations.values()
-        if user_id in (c.get("participants") or [])
+        if user_id in (c.get("participants") or []) and _conversation_has_valid_participants(c)
     )
     return {"unread_total": total}
 
@@ -391,7 +399,7 @@ async def get_conversation_messages(
 ):
     user_id = str(user.get("sub") or "")
     conv = store.conversations.get(conv_id)
-    if not conv:
+    if not conv or not _conversation_has_valid_participants(conv):
         raise HTTPException(status_code=404, detail="Conversation not found")
     if user_id not in (conv.get("participants") or []):
         raise HTTPException(status_code=403, detail="Unauthorized to read this conversation")
@@ -552,7 +560,7 @@ async def admin_list_all_conversations(
     admin: dict = Depends(require_admin),
 ):
     all_convs = sorted(
-        store.conversations.values(),
+        (c for c in store.conversations.values() if _conversation_has_valid_participants(c)),
         key=lambda c: str(c.get("last_message_at") or c.get("created_at") or ""),
         reverse=True,
     )

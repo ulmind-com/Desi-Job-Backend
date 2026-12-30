@@ -628,7 +628,116 @@ class InMemoryStore:
         self.job_requests = _deserialize_value(raw.get("job_requests", []))
         self.conversations = _deserialize_value(raw.get("conversations", {}))
         self.chat_messages = _deserialize_value(raw.get("chat_messages", {}))
+        self._startup_purged_orphans = self.purge_orphaned_chat_data()
         return True
+
+    def purge_orphaned_chat_data(self) -> bool:
+        """Remove conversations, chat messages & partner refs tied to deleted users."""
+        changed = False
+        valid_uids = set(self.users.keys())
+
+        orphan_conv_ids = []
+        for cid, conv in self.conversations.items():
+            parts = [str(pid) for pid in (conv.get("participants") or []) if pid]
+            if not parts or any(pid not in valid_uids for pid in parts):
+                orphan_conv_ids.append(cid)
+
+        for cid in orphan_conv_ids:
+            self.conversations.pop(cid, None)
+            self.chat_messages.pop(cid, None)
+            changed = True
+
+        for dcid in [k for k in list(self.chat_messages.keys()) if k not in self.conversations]:
+            self.chat_messages.pop(dcid, None)
+            changed = True
+
+        for cid, msgs in list(self.chat_messages.items()):
+            filtered = [
+                m for m in (msgs or [])
+                if m.get("is_admin") or str(m.get("sender_id") or "") in valid_uids
+            ]
+            if len(filtered) != len(msgs or []):
+                self.chat_messages[cid] = filtered
+                changed = True
+
+        for u in self.users.values():
+            chq = u.get("chat_quota")
+            if isinstance(chq, dict) and isinstance(chq.get("unlocked_partner_ids"), list):
+                cleaned_p = [pid for pid in chq["unlocked_partner_ids"] if str(pid) in valid_uids]
+                if len(cleaned_p) != len(chq["unlocked_partner_ids"]):
+                    chq["unlocked_partner_ids"] = cleaned_p
+                    changed = True
+            cq = u.get("candidate_quota")
+            if isinstance(cq, dict) and isinstance(cq.get("unlocked_candidate_ids"), list):
+                cleaned_c = [cid for cid in cq["unlocked_candidate_ids"] if str(cid) in valid_uids]
+                if len(cleaned_c) != len(cq["unlocked_candidate_ids"]):
+                    cq["unlocked_candidate_ids"] = cleaned_c
+                    changed = True
+
+        return changed
+
+    def purge_user_cascade(self, user_id: str) -> Dict[str, int]:
+        """Delete user plus all associated chat conversations, messages, resumes, applications, notifications & sessions."""
+        uid = str(user_id)
+        del self.users[uid]
+
+        removed_convs = 0
+        removed_msgs = 0
+        for cid in list(self.conversations.keys()):
+            conv = self.conversations.get(cid) or {}
+            parts = [str(p) for p in (conv.get("participants") or []) if p]
+            if uid in parts or any(p not in self.users for p in parts):
+                self.conversations.pop(cid, None)
+                removed_msgs += len(self.chat_messages.pop(cid, []) or [])
+                removed_convs += 1
+
+        for cid, msgs in list(self.chat_messages.items()):
+            before = len(msgs or [])
+            kept = [m for m in (msgs or []) if str(m.get("sender_id") or "") != uid]
+            if len(kept) != before:
+                self.chat_messages[cid] = kept
+                removed_msgs += before - len(kept)
+
+        for other in self.users.values():
+            chq = other.get("chat_quota")
+            if isinstance(chq, dict) and isinstance(chq.get("unlocked_partner_ids"), list) and uid in chq["unlocked_partner_ids"]:
+                chq["unlocked_partner_ids"] = [p for p in chq["unlocked_partner_ids"] if p != uid]
+            cq = other.get("candidate_quota")
+            if isinstance(cq, dict) and isinstance(cq.get("unlocked_candidate_ids"), list) and uid in cq["unlocked_candidate_ids"]:
+                cq["unlocked_candidate_ids"] = [c for c in cq["unlocked_candidate_ids"] if c != uid]
+
+        removed_notifs = 0
+        for nid in [nid for nid, n in self.notifications.items() if str(n.get("user_id") or "") == uid]:
+            self.notifications.pop(nid, None)
+            removed_notifs += 1
+
+        removed_resumes = 0
+        for rid in [rid for rid, r in self.resumes.items() if str(r.get("user_id") or "") == uid]:
+            self.resumes.pop(rid, None)
+            removed_resumes += 1
+
+        removed_apps = 0
+        for aid in [
+            aid for aid, a in self.applications.items()
+            if str(a.get("user_id") or a.get("applicant_id") or "") == uid
+        ]:
+            self.applications.pop(aid, None)
+            removed_apps += 1
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for sess in self.sessions.values():
+            if str(sess.get("user_id") or "") == uid and sess.get("active"):
+                sess["active"] = False
+                sess["terminated_at"] = now_iso
+                sess["terminated_reason"] = "account_deleted"
+
+        return {
+            "deleted_conversations": removed_convs,
+            "deleted_messages": removed_msgs,
+            "deleted_notifications": removed_notifs,
+            "deleted_resumes": removed_resumes,
+            "deleted_applications": removed_apps,
+        }
 
     def _write_state_file(self, payload: Dict[str, Any]) -> None:
         try:
@@ -784,7 +893,7 @@ class InMemoryStore:
                 )
                 self.import_state(merged_state)
                 logger.info("Restored store state from MongoDB.")
-                if had_migration or doc_telemetry is None or had_legacy_telemetry_in_primary:
+                if had_migration or doc_telemetry is None or had_legacy_telemetry_in_primary or getattr(self, "_startup_purged_orphans", False):
                     await self.save_to_mongo(scope="all")
                     logger.info("Migrated MongoDB state into split primary/telemetry documents.")
                 elif raw_has_edge or raw_vp_count > 120:

@@ -903,18 +903,24 @@ async def admin_delete_user(user_id: str, admin: dict = Depends(require_admin)):
         raise HTTPException(status_code=400, detail="Cannot delete Super Admin account")
 
     email = user.get("email", user_id)
-    del store.users[user_id]
+    cascade = store.purge_user_cascade(user_id)
     store.audit_logs.append({
         "id": f"log_{uuid.uuid4().hex[:8]}",
         "admin_email": admin.get("email"),
         "action": "USER_DELETED_ADMIN",
         "resource_type": "USER",
         "resource_id": user_id,
-        "details": f"Deleted user account: {email}",
+        "details": (
+            f"Deleted user account: {email} "
+            f"(removed {cascade['deleted_conversations']} chats, "
+            f"{cascade['deleted_messages']} messages, "
+            f"{cascade['deleted_applications']} applications, "
+            f"{cascade['deleted_resumes']} resumes)"
+        ),
         "timestamp": datetime.now(timezone.utc),
     })
-    store.save_state()
-    return {"message": "User deleted successfully"}
+    store.save_state(immediate=True, scope="all")
+    return {"message": "User and all chat history deleted successfully", **cascade}
 
 
 def _resolve_job_poster(job: Dict[str, Any]) -> Dict[str, Any]:
