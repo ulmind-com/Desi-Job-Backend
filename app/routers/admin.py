@@ -423,6 +423,7 @@ class SecurityPolicyUpdateRequest(BaseModel):
     block_proxy_vpn: Optional[bool] = None
     block_datacenter_vpn: Optional[bool] = None
     auto_ban_vpn_ips: Optional[bool] = None
+    auto_ban_non_us_ips: Optional[bool] = None
     auto_ban_scanners: Optional[bool] = None
     persistent_sessions_enabled: Optional[bool] = None
     session_idle_timeout_minutes: Optional[int] = None

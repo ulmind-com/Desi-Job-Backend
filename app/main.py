@@ -32,7 +32,9 @@ from app.services.telemetry_service import (
     get_public_security_policy,
     is_email_authorized_for_bypass,
     issue_email_access_otp,
+    record_edge_block_event,
     record_telemetry_event,
+    should_throttle_blocked_telemetry,
     verify_email_access_otp,
     verify_email_bypass_token,
 )
@@ -120,6 +122,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             "/",
             "/api/v1/security/policy",
             "/api/v1/security/check-ip",
+            "/api/v1/security/report-edge-block",
             "/api/v1/security/request-email-access",
             "/api/v1/security/verify-email-access",
             "/api/v1/security/verify-pass",
@@ -135,17 +138,18 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             user_payload=user_payload,
         )
         if is_blocked:
-            try:
-                await record_telemetry_event(
-                    request=request,
-                    path=f"{method} {path}",
-                    event_type="pageview",
-                    user_payload=user_payload,
-                    source="api",
-                    status_code=403,
-                )
-            except Exception:
-                pass
+            if not should_throttle_blocked_telemetry(ip, window_seconds=60.0):
+                try:
+                    await record_telemetry_event(
+                        request=request,
+                        path=f"{method} {path}",
+                        event_type="pageview",
+                        user_payload=user_payload,
+                        source="api",
+                        status_code=403,
+                    )
+                except Exception:
+                    pass
             return JSONResponse(
                 status_code=403,
                 content={
@@ -389,6 +393,30 @@ async def check_visitor_ip_access(
         cf_asn=(asn or ""),
         cf_org=(org or ""),
         path=(path or "/"),
+    )
+
+
+@app.get("/api/v1/security/report-edge-block", tags=["Security"])
+async def report_edge_block_telemetry(
+    request: Request,
+    ip: Optional[str] = Query(default=None),
+    cc: Optional[str] = Query(default=None),
+    asn: Optional[str] = Query(default=None),
+    org: Optional[str] = Query(default=None),
+    reason: Optional[str] = Query(default="edge_blocked"),
+    path: Optional[str] = Query(default="/"),
+    ua: Optional[str] = Query(default=None),
+):
+    """Lightweight deduplicated telemetry sink so Cloudflare Edge blocks appear in Admin Live Traffic."""
+    target_ip = (ip or "").strip() or extract_client_ip(request)
+    return await record_edge_block_event(
+        ip=target_ip,
+        cf_country=(cc or request.headers.get("cf-ipcountry") or ""),
+        cf_asn=(asn or ""),
+        cf_org=(org or ""),
+        reason=(reason or "edge_blocked"),
+        path=(path or "/"),
+        ua=(ua or request.headers.get("user-agent") or ""),
     )
 
 

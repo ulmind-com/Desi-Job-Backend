@@ -27,6 +27,7 @@ _IP_FAILED_AUTHS: Dict[str, Deque[float]] = defaultdict(deque)
 _IP_DISTINCT_USERS: Dict[str, Dict[str, float]] = defaultdict(dict)
 _SESSION_VISIT_TRACKER: Dict[str, float] = {}
 _GEO_INFLIGHT: set[str] = set()
+_BLOCKED_LOG_THROTTLE: Dict[str, float] = {}
 _LAST_PERSIST_TS: float = 0.0
 _EMAIL_ACCESS_OTPS: Dict[str, Tuple[str, float]] = {}
 EMAIL_BYPASS_COOKIE_NAME = "desi_access_pass"
@@ -1150,6 +1151,7 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "block_proxy_vpn": bool(merged.get("block_proxy_vpn", True)),
         "block_datacenter_vpn": bool(merged.get("block_datacenter_vpn", True)),
         "auto_ban_vpn_ips": bool(merged.get("auto_ban_vpn_ips", True)),
+        "auto_ban_non_us_ips": bool(merged.get("auto_ban_non_us_ips", True)),
         "auto_ban_scanners": bool(merged.get("auto_ban_scanners", True)),
         "persistent_sessions_enabled": bool(merged.get("persistent_sessions_enabled", True)),
         "session_idle_timeout_minutes": sess_timeout,
@@ -1160,6 +1162,7 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "blocked_bot_isps": blocked_isps,
         "geo_proxy_policy_v1": bool(merged.get("geo_proxy_policy_v1", True)),
         "vpn_anti_spy_v3": bool(merged.get("vpn_anti_spy_v3", True)),
+        "usa_only_shield_v4": bool(merged.get("usa_only_shield_v4", True)),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -1237,6 +1240,7 @@ def get_security_policy() -> Dict[str, Any]:
         "block_proxy_vpn": pol["block_proxy_vpn"],
         "block_datacenter_vpn": pol["block_datacenter_vpn"],
         "auto_ban_vpn_ips": pol["auto_ban_vpn_ips"],
+        "auto_ban_non_us_ips": pol["auto_ban_non_us_ips"],
         "auto_ban_scanners": pol["auto_ban_scanners"],
         "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
         "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
@@ -1317,6 +1321,7 @@ def get_public_security_policy() -> Dict[str, Any]:
         "block_proxy_vpn": pol["block_proxy_vpn"],
         "block_datacenter_vpn": pol["block_datacenter_vpn"],
         "auto_ban_vpn_ips": pol["auto_ban_vpn_ips"],
+        "auto_ban_non_us_ips": pol["auto_ban_non_us_ips"],
         "auto_ban_scanners": pol["auto_ban_scanners"],
         "proxy_block_message": pol["proxy_block_message"],
         "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
@@ -1345,6 +1350,7 @@ def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") 
         "block_proxy_vpn",
         "block_datacenter_vpn",
         "auto_ban_vpn_ips",
+        "auto_ban_non_us_ips",
         "auto_ban_scanners",
         "persistent_sessions_enabled",
         "session_idle_timeout_minutes",
@@ -1739,9 +1745,124 @@ async def check_ip_access(
         )
         allowed_countries = set(pol["allowed_countries"])
         if allowed_countries and cc and cc not in allowed_countries:
+            if pol.get("auto_ban_non_us_ips", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked outside USA ({cc})", f"Geo Blocked ({cc})", pol)
             return {"allowed": False, "reason": f"country_blocked:{cc}", "message": pol["block_message"]}
 
     return {"allowed": True, "reason": "ok"}
+
+
+def should_throttle_blocked_telemetry(ip: str, window_seconds: float = 60.0) -> bool:
+    """Rate-limit telemetry writes for already-blocked IPs so flood retries cost zero CPU/DB."""
+    norm_ip = (ip or "").strip()
+    if not norm_ip:
+        return True
+    now_mono = time.monotonic()
+    last_ts = _BLOCKED_LOG_THROTTLE.get(norm_ip, 0.0)
+    if (now_mono - last_ts) < window_seconds:
+        return True
+    _BLOCKED_LOG_THROTTLE[norm_ip] = now_mono
+    if len(_BLOCKED_LOG_THROTTLE) > 2000:
+        cutoff = now_mono - window_seconds
+        stale = [k for k, ts in _BLOCKED_LOG_THROTTLE.items() if ts < cutoff]
+        for k in stale[:500]:
+            _BLOCKED_LOG_THROTTLE.pop(k, None)
+    return False
+
+
+async def record_edge_block_event(
+    ip: str,
+    cf_country: str = "",
+    cf_asn: str = "",
+    cf_org: str = "",
+    reason: str = "geo_blocked",
+    path: str = "/",
+    ua: str = "",
+) -> Dict[str, Any]:
+    """Record deduplicated Cloudflare Edge 403 block in telemetry so Admin sees all auto-blocked traffic."""
+    norm_ip = (ip or "").strip()
+    if not norm_ip or is_private_ip(norm_ip):
+        return {"ok": True, "skipped": True}
+    pol = _normalize_security_policy(store.security_policy)
+    if norm_ip in set(pol["allowed_ips"]):
+        return {"ok": True, "skipped": "allowed"}
+
+    if should_throttle_blocked_telemetry(norm_ip, window_seconds=120.0):
+        return {"ok": True, "throttled": True}
+
+    now = _now()
+    cc = (cf_country or "").strip().upper()
+    ua_info = parse_user_agent(ua)
+    geo, _ = get_cached_geo(norm_ip, cc)
+    if not geo.get("resolved"):
+        geo_fetched = await _fetch_and_cache_geo(norm_ip, cc)
+        if geo_fetched:
+            geo = geo_fetched
+
+    isp_val = (cf_org or "").strip() or geo.get("isp") or "Unknown"
+    country_lbl = geo.get("country") or cc or "Unknown"
+    country_code = (geo.get("country_code") or cc or "").upper()
+    city_lbl = geo.get("city") or "Unknown"
+    label = f"Edge Blocked ({reason or country_code or 'Policy'})"
+
+    prof = store.visitor_profiles.get(norm_ip)
+    if not prof:
+        prof = {
+            "visitor_id": norm_ip,
+            "ip": norm_ip,
+            "country": country_lbl,
+            "country_code": country_code,
+            "region": geo.get("region") or "",
+            "city": city_lbl,
+            "isp": isp_val,
+            "org": cf_org or geo.get("org") or "",
+            "asn": (f"AS{cf_asn}" if cf_asn else "") or geo.get("asn") or "",
+            "hosting": bool(geo.get("hosting", False)),
+            "proxy": bool(geo.get("proxy", False)),
+            "user_agent": (ua or "")[:300],
+            "browser": ua_info["browser"],
+            "os": ua_info["os"],
+            "bot_name": ua_info["bot_name"],
+            "traffic_type": "suspicious",
+            "is_bot": bool(ua_info["is_crawler"] or ua_info["is_automation_tool"]),
+            "is_suspicious": True,
+            "risk_score": 85,
+            "threat_flags": [label],
+            "user_id": None,
+            "user_name": None,
+            "user_email": None,
+            "user_role": None,
+            "session_id": None,
+            "first_seen_at": now.isoformat(),
+            "last_seen_at": now.isoformat(),
+            "active_seconds": 0,
+            "current_path": (path or "/")[:200],
+            "referrer": None,
+            "page_views_count": 0,
+            "request_count": 1,
+            "visited_pages": [{"path": (path or "/")[:200], "timestamp": now.isoformat()}],
+        }
+        store.visitor_profiles[norm_ip] = prof
+    else:
+        prof["last_seen_at"] = now.isoformat()
+        prof["request_count"] = int(prof.get("request_count", 0)) + 1
+        prof["is_suspicious"] = True
+        prof["traffic_type"] = "suspicious"
+        prof["risk_score"] = max(int(prof.get("risk_score") or 0), 85)
+        if isp_val and prof.get("isp") in (None, "", "Unknown", "Resolving..."):
+            prof["isp"] = isp_val
+        flags = list(prof.get("threat_flags") or [])
+        if label not in flags:
+            flags.append(label)
+            prof["threat_flags"] = flags[-10:]
+
+    is_vpn_reason = any(k in (reason or "").lower() for k in ("proxy", "vpn", "datacenter", "isp_blocked", "tor"))
+    is_geo_reason = "country_blocked" in (reason or "").lower() or "non_us" in (reason or "").lower()
+    if (is_vpn_reason and pol.get("auto_ban_vpn_ips", True)) or (is_geo_reason and pol.get("auto_ban_non_us_ips", True)):
+        _auto_ban_offending_ip(norm_ip, label, label, pol)
+    else:
+        _throttled_save(force=False)
+    return {"ok": True, "ip": norm_ip, "blocked_recorded": True}
 
 
 async def evaluate_request_access(
@@ -1825,6 +1946,8 @@ async def evaluate_request_access(
         )
         allowed_countries = set(pol["allowed_countries"])
         if allowed_countries and cc and cc not in allowed_countries:
+            if pol.get("auto_ban_non_us_ips", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked outside USA ({cc})", f"Geo Blocked ({cc})", pol)
             return (True, pol["block_message"], f"country_blocked:{cc}")
 
     return (False, "", "")
@@ -2047,21 +2170,42 @@ def build_admin_traffic_intelligence(
         slim_trail = trail[-10:] if include_visited_pages else trail[-3:]
         v_ip = prof.get("ip") or ""
         v_allowed = v_ip in allowed_ip_set
+        v_blocked = v_ip in store.blocked_ips
+        v_trusted_crawler = bool(
+            prof.get("is_bot")
+            and is_trusted_search_crawler(prof.get("user_agent") or "", norm_pol)
+        )
         v_pol_hit = False
-        if not v_allowed:
+        block_label = ""
+        if v_blocked:
+            block_label = "IP BLOCKED"
+        elif not v_allowed and not v_trusted_crawler:
             geo_like = {"isp": prof.get("isp"), "org": prof.get("org"), "asn": prof.get("asn")}
+            v_cc = str(prof.get("country_code") or "").strip().upper()
+            allowed_cc_set = set(norm_pol.get("allowed_countries") or ["US"])
             if (
                 (norm_pol.get("block_proxy_vpn") and prof.get("proxy"))
                 or (norm_pol.get("block_datacenter_vpn") and prof.get("hosting"))
                 or ((norm_pol.get("block_proxy_vpn") or norm_pol.get("block_datacenter_vpn")) and _match_blocked_isp(geo_like, norm_pol) is not None)
             ):
                 v_pol_hit = True
-            elif norm_pol.get("block_scraper_bots"):
-                v_pol_hit, _, _ = _match_blocked_bot(
-                    prof.get("user_agent") or "",
-                    geo_like,
-                    norm_pol,
-                )
+                block_label = "VPN / PROXY BLOCKED"
+            elif norm_pol.get("block_scraper_bots") and _match_blocked_bot(prof.get("user_agent") or "", geo_like, norm_pol)[0]:
+                v_pol_hit = True
+                block_label = "BOT POLICY BLOCKED"
+            elif (
+                norm_pol.get("geo_restriction_enabled")
+                and len(v_cc) == 2
+                and v_cc not in ("LOCAL", "XX")
+                and allowed_cc_set
+                and v_cc not in allowed_cc_set
+            ):
+                v_pol_hit = True
+                block_label = f"GEO BLOCKED ({v_cc})"
+
+        if v_filter == "blocked" and not (v_blocked or v_pol_hit):
+            continue
+
         visitors_all.append({
             **prof,
             "visited_pages": slim_trail,
@@ -2071,9 +2215,11 @@ def build_admin_traffic_intelligence(
             "presence_status": status,
             "session_active": session_active,
             "idle_logoff_seconds_left": idle_seconds_left,
-            "is_ip_blocked": v_ip in store.blocked_ips,
+            "is_ip_blocked": v_blocked,
             "is_ip_allowed": v_allowed,
             "is_policy_blocked": v_pol_hit,
+            "is_trusted_crawler": v_trusted_crawler,
+            "block_label": block_label,
         })
 
     visitors_all.sort(key=lambda x: _parse_dt(x.get("last_seen_at")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)

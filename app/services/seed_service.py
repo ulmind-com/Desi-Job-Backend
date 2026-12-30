@@ -218,17 +218,18 @@ DEFAULT_SPY_AND_VPN_ISPS = [
 
 def _default_security_policy() -> Dict[str, Any]:
     return {
-        "geo_restriction_enabled": False,
+        "geo_restriction_enabled": True,
         "allowed_countries": ["US"],
         "allowed_ips": [],
         "allowed_ip_meta": {},
         "allowed_emails": [],
         "allowed_email_meta": {},
-        "block_message": "Access to Desi Jobs is currently restricted to authorized regions and approved IP addresses.",
+        "block_message": "Access to Desi Jobs is currently restricted to USA visitors, authorized team emails, and verified search indexers.",
         "proxy_block_message": "Access via Proxy, VPN, Tor, or anonymized datacenter network is blocked by Desi Jobs security policy.",
         "block_proxy_vpn": True,
         "block_datacenter_vpn": True,
         "auto_ban_vpn_ips": True,
+        "auto_ban_non_us_ips": True,
         "auto_ban_scanners": True,
         "persistent_sessions_enabled": True,
         "session_idle_timeout_minutes": 0,
@@ -548,6 +549,18 @@ class InMemoryStore:
                 "auto_ban_scanners": True,
                 "blocked_bot_isps": existing_isps,
                 "vpn_anti_spy_v3": True,
+            }
+        if not raw_sec.get("usa_only_shield_v4"):
+            raw_sec = {
+                **raw_sec,
+                "geo_restriction_enabled": True,
+                "allowed_countries": raw_sec.get("allowed_countries") or ["US"],
+                "block_proxy_vpn": True,
+                "block_datacenter_vpn": True,
+                "auto_ban_vpn_ips": True,
+                "auto_ban_non_us_ips": True,
+                "auto_ban_scanners": True,
+                "usa_only_shield_v4": True,
             }
         merged_sec = {
             **_default_security_policy(),
