@@ -103,9 +103,17 @@ async def save_resume(req: ResumeCreate, user: dict = Depends(require_auth)):
         for r in store.resumes.values():
             if r["user_id"] == user_id:
                 r["is_default"] = False
-        user_obj = store.users.get(user_id)
-        if user_obj:
+    user_obj = store.users.get(user_id)
+    if user_obj:
+        if req.is_default:
             user_obj["default_resume_id"] = resume_id
+        resume_skills = list(req.data.skills or [])
+        if resume_skills:
+            from app.services.semantic_search import normalize_skills_list
+            user_obj["skills"] = normalize_skills_list(
+                [*(user_obj.get("skills") or []), *resume_skills],
+                limit=25,
+            )
 
     store.resumes[resume_id] = resume_obj
     store.save_state()

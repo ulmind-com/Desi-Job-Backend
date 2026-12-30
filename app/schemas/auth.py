@@ -12,6 +12,7 @@ class RegisterRequest(BaseModel):
     preferred_location: Optional[str] = Field(default=None, max_length=120)
     password: str = Field(..., min_length=6)
     role: str = ""  # Must be explicitly "job_seeker" or "employer"
+    skills: Optional[List[str]] = None
 
     @field_validator("role")
     @classmethod
@@ -76,6 +77,7 @@ class FirebaseVerifyRequest(BaseModel):
     preferred_location: Optional[str] = None
     role: Optional[str] = None
     avatar_url: Optional[str] = None
+    skills: Optional[List[str]] = None
 
 
 class SwitchRoleRequest(BaseModel):

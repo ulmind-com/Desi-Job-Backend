@@ -15,11 +15,16 @@ from app.schemas.job import (
     JobExpireRequest,
     JobUpdateRequestPayload,
 )
-from app.core.security import get_current_user_payload, require_auth
+from app.core.security import get_current_user_payload, get_optional_user_payload, require_auth
 from app.core.validators import validate_job_submission
 from app.services.seed_service import store
 from app.services.grok_service import analyze_duplicate_job
-from app.services.semantic_search import expand_query, score_job_semantic
+from app.services.semantic_search import (
+    expand_query,
+    get_user_effective_skills,
+    score_job_for_user_skills,
+    score_job_semantic,
+)
 from app.services.quota_service import access_job_for_user, get_monetization_config, mask_email, mask_phone
 from app.services.email_service import trigger_email_background, _simple_html
 from app.routers.locations import resolve_us_state
@@ -80,23 +85,39 @@ async def list_jobs(
     experience_level: Optional[str] = None,
     posted_within: Optional[str] = Query(None, description="Filter by recency: 24h | week | month"),
     early_applicant: Optional[bool] = Query(None, description="Only jobs with under 10 applicants"),
+    personalized: bool = Query(True, description="Prioritize free jobs matching logged-in job seeker skills"),
+    skill_only: bool = Query(False, description="When true, return only jobs matching the user's profile skills"),
     page: int = Query(1, ge=1),
-    limit: int = Query(9, ge=1, le=50)
+    limit: int = Query(9, ge=1, le=50),
+    user_payload: Optional[dict] = Depends(get_optional_user_payload),
 ):
+    mon_cfg = get_monetization_config()
+    skill_feature_enabled = bool(mon_cfg.get("skill_based_free_jobs_enabled", True))
+    user_id = str(user_payload.get("sub") or "") if user_payload else ""
+    effective_skills = get_user_effective_skills(user_id) if (personalized and skill_feature_enabled and user_id) else []
+    skill_personalization_active = bool(effective_skills)
+
     etag_seed = (
         f"jobs:{store.catalog_version}:{len(store.jobs)}:{q or ''}:{category or ''}:"
         f"{country or ''}:{state or ''}:{city or ''}:{work_mode or ''}:{employment_type or ''}:"
         f"{salary_period or ''}:{min_salary or ''}:{experience_level or ''}:"
-        f"{posted_within or ''}:{early_applicant}:{page}:{limit}"
+        f"{posted_within or ''}:{early_applicant}:{page}:{limit}:"
+        f"{user_id if skill_personalization_active else 'anon'}:{','.join(effective_skills)}:{skill_only}"
     )
     etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
+    if user_id:
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "Authorization"
     if request.headers.get("if-none-match") == etag:
-        return Response(status_code=304, headers={"ETag": etag})
+        hdrs = {"ETag": etag}
+        if user_id:
+            hdrs["Cache-Control"] = "private, no-store"
+            hdrs["Vary"] = "Authorization"
+        return Response(status_code=304, headers=hdrs)
     response.headers["ETag"] = etag
 
     resolved_state = resolve_us_state(state) if (state and state.lower() != "all") else None
     expanded_query = await expand_query(q) if (q and q.strip()) else None
-    mon_cfg = get_monetization_config()
     early_threshold = max(1, int(mon_cfg.get("early_applicant_threshold") or 10))
     expiry_days = max(0, int(mon_cfg.get("default_job_expiry_days") or 0))
     featured_enabled = bool(mon_cfg.get("featured_jobs_enabled", True))
@@ -112,7 +133,9 @@ async def list_jobs(
         elif pw == "month":
             cutoff_dt = now_utc - timedelta(days=30)
 
+    skill_matched_count = 0
     scored_results = []
+    has_text_query = bool(q and q.strip())
     for job in store.jobs.values():
         # Only show active and approved jobs to public
         if job.get("status") != "active" or job.get("moderation_status") != "approved":
@@ -195,20 +218,34 @@ async def list_jobs(
             if job.get("experience_level", "").lower() != experience_level.lower():
                 continue
 
-        scored_results.append((rel_score, job))
+        skill_score = 0.0
+        matched_skills: list[str] = []
+        if skill_personalization_active:
+            skill_score, matched_skills = score_job_for_user_skills(job, effective_skills)
+            if skill_score > 0:
+                skill_matched_count += 1
+            elif skill_only:
+                continue
 
-    # Sort by Featured pin (if enabled), then semantic relevance, then newest first
+        scored_results.append((skill_score, rel_score, job, matched_skills))
+
+    # Sort: when skill personalization is active (without explicit keyword override),
+    # surface the user's skill-matched jobs first into their Free quota batch; otherwise sort by Featured + search score + newest.
     scored_results.sort(
-        key=lambda pair: (
-            1 if (featured_enabled and pair[1].get("is_featured")) else 0,
-            pair[0],
-            pair[1].get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+        key=lambda item: (
+            (
+                1 if (skill_personalization_active and not has_text_query and item[0] > 0) else 0,
+                item[0] if (skill_personalization_active and not has_text_query) else 0.0,
+                1 if (featured_enabled and item[2].get("is_featured")) else 0,
+                item[1],
+                item[0],
+                item[2].get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+            )
         ),
         reverse=True,
     )
-    results = [pair[1] for pair in scored_results]
 
-    total = len(results)
+    total = len(scored_results)
     total_pages = max(1, (total + limit - 1) // limit)
     start_idx = (page - 1) * limit
     paged_items = [
@@ -220,8 +257,10 @@ async def list_jobs(
             "requirements": [],
             "benefits": [],
             "skills": list(j.get("skills") or [])[:6],
+            "skill_match_score": s_score if s_score > 0 else None,
+            "matched_user_skills": m_skills,
         }
-        for j in results[start_idx:start_idx + limit]
+        for (s_score, _rel, j, m_skills) in scored_results[start_idx:start_idx + limit]
     ]
 
     return {
@@ -231,6 +270,9 @@ async def list_jobs(
         "limit": limit,
         "total_pages": total_pages,
         "semantic_terms": expanded_query["synonyms"] if expanded_query else [],
+        "personalized_by_skills": skill_personalization_active,
+        "user_skills": effective_skills,
+        "skill_matched_count": skill_matched_count,
     }
 
 
@@ -248,6 +290,8 @@ async def get_jobs_filter_options(request: Request, response: Response):
     experience_levels: set[str] = set()
     salary_periods: set[str] = set()
     categories: dict[str, int] = {}
+    skill_counts: dict[str, int] = {}
+    skill_labels: dict[str, str] = {}
 
     for job in store.jobs.values():
         if job.get("status") != "active" or job.get("moderation_status") != "approved":
@@ -263,6 +307,25 @@ async def get_jobs_filter_options(request: Request, response: Response):
         cat = str(job.get("category") or "").strip()
         if cat:
             categories[cat] = categories.get(cat, 0) + 1
+        for raw_sk in job.get("skills") or []:
+            sk_clean = str(raw_sk or "").strip()
+            if len(sk_clean) < 2 or len(sk_clean) > 45:
+                continue
+            sk_key = sk_clean.lower()
+            skill_counts[sk_key] = skill_counts.get(sk_key, 0) + 1
+            skill_labels.setdefault(sk_key, sk_clean)
+
+    # Also include active category names as fallback skill tags if few explicit job skills exist
+    for cat_name in categories:
+        c_key = cat_name.lower()
+        if c_key not in skill_counts:
+            skill_counts[c_key] = categories[cat_name]
+            skill_labels[c_key] = cat_name
+
+    popular_skills = [
+        skill_labels[k]
+        for k, _cnt in sorted(skill_counts.items(), key=lambda x: (-x[1], skill_labels[x[0]]))[:30]
+    ]
 
     return {
         "work_modes": sorted(work_modes),
@@ -273,6 +336,7 @@ async def get_jobs_filter_options(request: Request, response: Response):
             {"name": name, "count": count}
             for name, count in sorted(categories.items(), key=lambda x: (-x[1], x[0]))
         ],
+        "popular_skills": popular_skills,
         "posted_within_options": [
             {"label": "Past 24 hours", "value": "24h"},
             {"label": "Past week", "value": "week"},

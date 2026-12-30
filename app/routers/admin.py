@@ -1771,6 +1771,7 @@ async def ping_search_engines_and_verify_seo(admin: dict = Depends(require_admin
 class MonetizationConfigUpdateRequest(BaseModel):
     job_contact_free_visible: Optional[bool] = None
     job_view_quota_enabled: Optional[bool] = None
+    skill_based_free_jobs_enabled: Optional[bool] = None
     job_free_limit: Optional[int] = None
     category_free_preview_limit: Optional[int] = None
     job_unlock_price_usd: Optional[float] = None

@@ -25,6 +25,7 @@ from app.core.validators import (
 from app.core.config import settings
 from app.services.seed_service import store
 from app.services.digest_service import ensure_user_subscriptions
+from app.services.semantic_search import normalize_skills_list
 from app.services.email_service import send_welcome_email
 from app.routers.locations import resolve_us_location_from_request
 from app.routers.content import get_cms_section
@@ -127,6 +128,7 @@ async def register(req: RegisterRequest, request: Request):
 
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     full_name, first_name, last_name = _split_names(req.name, req.first_name, req.last_name)
+    initial_skills = normalize_skills_list(req.skills, limit=25)
     new_user = {
         "id": user_id,
         "name": full_name,
@@ -142,7 +144,7 @@ async def register(req: RegisterRequest, request: Request):
         "preferred_location": preferred_location,
         "headline": "Job Seeker" if resolved_role == "job_seeker" else "Hiring Manager",
         "about": "",
-        "skills": [],
+        "skills": initial_skills,
         "social_links": {},
         "is_active": True,
         "is_verified": False,
@@ -380,6 +382,8 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
                 user["location"] = validate_location(req.location)
             if req.preferred_location is not None and is_valid_location(req.preferred_location):
                 user["preferred_location"] = validate_location(req.preferred_location)
+            if req.skills:
+                user["skills"] = normalize_skills_list([*(user.get("skills") or []), *req.skills], limit=25)
             if not user.get("avatar_url") and fallback_avatar:
                 user["avatar_url"] = fallback_avatar
             user["updated_at"] = now
@@ -452,6 +456,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
 
         user_id = f"user_{uuid.uuid4().hex[:12]}"
         full_n, first_n, last_n = _split_names(validated_name, req.first_name, req.last_name)
+        initial_skills = normalize_skills_list(req.skills, limit=25)
         user = {
             "id": user_id,
             "name": full_n,
@@ -467,7 +472,7 @@ async def verify_token(req: FirebaseVerifyRequest, request: Request):
             "preferred_location": validated_preferred_location,
             "headline": "Job Seeker" if resolved_role == "job_seeker" else "Hiring Manager",
             "about": "",
-            "skills": [],
+            "skills": initial_skills,
             "social_links": {},
             "is_active": True,
             "is_verified": True,

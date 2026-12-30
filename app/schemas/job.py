@@ -99,6 +99,8 @@ class JobOut(JobBase):
     rejection_reason: Optional[str] = None
     applications_count: int = 0
     views_count: int = 0
+    skill_match_score: Optional[float] = None
+    matched_user_skills: List[str] = []
     created_at: datetime
     updated_at: datetime
 
@@ -109,3 +111,6 @@ class JobListResponse(BaseModel):
     limit: int
     total_pages: int
     semantic_terms: List[str] = []
+    personalized_by_skills: bool = False
+    user_skills: List[str] = []
+    skill_matched_count: int = 0

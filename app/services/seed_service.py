@@ -264,6 +264,7 @@ def _default_monetization_config() -> Dict[str, Any]:
     return {
         "job_contact_free_visible": True,
         "job_view_quota_enabled": True,
+        "skill_based_free_jobs_enabled": True,
         "job_free_limit": settings.JOB_VIEW_BATCH_LIMIT,
         "category_free_preview_limit": 10,
         "job_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),

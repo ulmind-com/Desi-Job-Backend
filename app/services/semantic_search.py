@@ -526,3 +526,131 @@ def score_job_semantic(job: Dict[str, Any], expanded: Dict[str, Any]) -> float:
         return 0.0
 
     return score
+
+
+def normalize_skills_list(raw_skills: Any, limit: int = 25) -> List[str]:
+    """Deduplicate and clean a list or delimited string of skills without hardcoding."""
+    if raw_skills is None:
+        return []
+    if isinstance(raw_skills, str):
+        parts = re.split(r"[,;\n]+", raw_skills)
+    elif isinstance(raw_skills, (list, tuple, set)):
+        parts = [str(item) for item in raw_skills]
+    else:
+        return []
+
+    cleaned: List[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        val = re.sub(r"\s+", " ", str(part or "")).strip()
+        if len(val) < 2 or len(val) > 60:
+            continue
+        low = val.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        cleaned.append(val)
+        if len(cleaned) >= max(1, limit):
+            break
+    return cleaned
+
+
+def get_user_effective_skills(user_id: Optional[str]) -> List[str]:
+    """Collect normalized skills from user's profile and their resumes (default/latest first)."""
+    if not user_id:
+        return []
+    from app.services.seed_service import store
+
+    user = store.users.get(user_id)
+    if not user:
+        return []
+
+    combined: List[Any] = list(user.get("skills") or [])
+    user_resumes = [r for r in store.resumes.values() if r.get("user_id") == user_id]
+    user_resumes.sort(
+        key=lambda r: (
+            1 if r.get("is_default") else 0,
+            str(r.get("updated_at") or r.get("created_at") or ""),
+        ),
+        reverse=True,
+    )
+    for res in user_resumes:
+        data = res.get("data") or {}
+        if isinstance(data, dict) and data.get("skills"):
+            combined.extend(data.get("skills") or [])
+
+    return normalize_skills_list(combined, limit=25)
+
+
+def score_job_for_user_skills(job: Dict[str, Any], user_skills: List[str]) -> Tuple[float, List[str]]:
+    """Fast in-RAM skill relevance scorer ($0 external API cost) using job fields + semantic clusters."""
+    if not user_skills:
+        return 0.0, []
+
+    title = str(job.get("title") or "").lower()
+    category = str(job.get("category") or "").lower()
+    company = str(job.get("company") or "").lower()
+    skills_list = [str(s or "").lower().strip() for s in (job.get("skills") or []) if str(s or "").strip()]
+    skills_text = " ".join(skills_list)
+    desc = str(job.get("description") or "").lower()
+    reqs = " ".join(str(x or "").lower() for x in (job.get("requirements") or []))
+    resps = " ".join(str(x or "").lower() for x in (job.get("responsibilities") or []))
+    body_text = f"{desc} {reqs} {resps} {company}"
+
+    total_score = 0.0
+    matched_skills: List[str] = []
+
+    for raw_skill in user_skills:
+        skill = str(raw_skill or "").strip()
+        if not skill:
+            continue
+        skill_lower = skill.lower()
+        tokens = _extract_tokens(skill_lower)
+        expanded_terms, _, _ = _local_semantic_expand(skill_lower)
+
+        skill_score = 0.0
+        # 1. Direct match inside job's structured skills tag list
+        if any(skill_lower == js or skill_lower in js or js in skill_lower for js in skills_list):
+            skill_score += 40.0
+        elif tokens and all(re.search(rf"\b{re.escape(t)}\b", skills_text) for t in tokens):
+            skill_score += 32.0
+
+        # 2. Direct match inside Job Title or Category
+        if skill_lower in title or skill_lower in category:
+            skill_score += 34.0
+        elif tokens and all(t in title or t in category for t in tokens):
+            skill_score += 24.0
+
+        # 3. Direct match inside Description / Requirements / Responsibilities
+        if skill_lower in body_text:
+            skill_score += 16.0
+        elif tokens and all(t in body_text for t in tokens):
+            skill_score += 12.0
+
+        # 4. Semantic cluster synonyms (handles Indian Cook <-> Tandoori Chef, Cashier <-> Convenience Store, etc.)
+        if skill_score == 0.0 and expanded_terms:
+            for syn in expanded_terms:
+                if syn == skill_lower:
+                    continue
+                if syn in title or syn in category or syn in skills_text:
+                    skill_score += 18.0
+                    break
+                if syn in body_text:
+                    skill_score += 9.0
+                    break
+        elif expanded_terms:
+            # Small affinity boost if related terms also align
+            for syn in expanded_terms:
+                if syn != skill_lower and (syn in title or syn in skills_text):
+                    skill_score += 4.0
+                    break
+
+        if skill_score > 0.0:
+            total_score += skill_score
+            if skill not in matched_skills:
+                matched_skills.append(skill)
+
+    if len(matched_skills) > 1:
+        total_score += (len(matched_skills) - 1) * 10.0
+
+    return round(total_score, 2), matched_skills[:5]

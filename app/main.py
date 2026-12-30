@@ -159,7 +159,13 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             )
 
     # Layer 1: Response Cache + ETag 304 Fast-Path (user-agnostic public GET routes)
-    cache_policy = match_cache_policy(method, path) if settings.GATEWAY_CACHE_ENABLED else None
+    # Bypass shared cache on /api/v1/jobs when authenticated so skill-personalized jobs never leak across users.
+    is_personalized_jobs_req = bool(auth_hdr and path.rstrip("/") == "/api/v1/jobs")
+    cache_policy = (
+        match_cache_policy(method, path)
+        if (settings.GATEWAY_CACHE_ENABLED and not is_personalized_jobs_req)
+        else None
+    )
     effective_cc = (
         "private, max-age=60, must-revalidate"
         if (cache_policy is not None and auth_hdr)

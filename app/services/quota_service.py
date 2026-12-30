@@ -149,6 +149,7 @@ def get_monetization_config() -> Dict[str, Any]:
     return {
         "job_contact_free_visible": bool(merged.get("job_contact_free_visible", True)),
         "job_view_quota_enabled": bool(merged.get("job_view_quota_enabled", True)),
+        "skill_based_free_jobs_enabled": bool(merged.get("skill_based_free_jobs_enabled", True)),
         "job_free_limit": max(1, int(merged.get("job_free_limit") or base["job_free_limit"])),
         "category_free_preview_limit": max(1, int(merged.get("category_free_preview_limit") or base.get("category_free_preview_limit", 9))),
         "job_unlock_price_usd": max(0.5, float(merged.get("job_unlock_price_usd") or base["job_unlock_price_usd"])),
@@ -271,6 +272,7 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
     for k in (
         "job_contact_free_visible",
         "job_view_quota_enabled",
+        "skill_based_free_jobs_enabled",
         "job_free_limit",
         "category_free_preview_limit",
         "job_unlock_price_usd",
