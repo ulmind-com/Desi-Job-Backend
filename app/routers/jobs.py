@@ -29,6 +29,7 @@ from app.services.quota_service import access_job_for_user, get_monetization_con
 from app.services.email_service import trigger_email_background, _simple_html
 from app.routers.locations import resolve_us_state
 from app.routers.content import get_cms_section
+from app.core.timezone_utils import format_portal_datetime
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
@@ -418,18 +419,7 @@ async def list_jobs_seo_index(
 
 
 def _format_posted_at_display(raw_dt: Any) -> Optional[str]:
-    parsed: Optional[datetime] = None
-    if isinstance(raw_dt, datetime):
-        parsed = raw_dt if raw_dt.tzinfo else raw_dt.replace(tzinfo=timezone.utc)
-    elif isinstance(raw_dt, str) and raw_dt.strip():
-        try:
-            tmp = datetime.fromisoformat(raw_dt.replace("Z", "+00:00"))
-            parsed = tmp if tmp.tzinfo else tmp.replace(tzinfo=timezone.utc)
-        except ValueError:
-            parsed = None
-    if not parsed:
-        return None
-    return parsed.strftime("%b %d, %Y, %I:%M %p UTC")
+    return format_portal_datetime(raw_dt)
 
 
 @router.get("/my/jobs")

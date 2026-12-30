@@ -959,7 +959,9 @@ async def record_telemetry_event(
             )
         )
         if source == "frontend" and not is_excluded_bot_visit:
-            today_key = now.strftime("%Y-%m-%d")
+            from app.core.timezone_utils import portal_day_key
+
+            today_key = portal_day_key(now)
             uid = str(user_obj["id"]) if user_obj and user_obj.get("id") else ""
             has_pub_ip = bool(ip and not is_private_ip(ip) and ip != "testclient")
             canon_id = f"uid:{uid}" if uid else (f"ip:{ip}" if has_pub_ip else visitor_key)
@@ -2315,4 +2317,5 @@ def build_admin_traffic_intelligence(
         "top_isps": _top_list(isp_counts),
         "top_pages": _top_list(page_counts, 10),
         "generated_at": now.isoformat(),
+        "timezone_meta": __import__("app.core.timezone_utils", fromlist=["get_portal_time_meta"]).get_portal_time_meta(),
     }

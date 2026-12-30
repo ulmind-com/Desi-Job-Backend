@@ -11,6 +11,7 @@ from app.core.cache_gateway import gateway_cache, rate_limiter
 from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
+from app.core.timezone_utils import get_portal_time_meta, parse_dt_utc, portal_now, to_portal_dt
 from app.services.seed_service import store
 from app.services.digest_service import (
     count_digest_subscribers,
@@ -47,15 +48,7 @@ router = APIRouter(prefix="/admin", tags=["Super Admin Panel"])
 
 
 def _parse_dt(val) -> Optional[datetime]:
-    if isinstance(val, datetime):
-        return val if val.tzinfo else val.replace(tzinfo=timezone.utc)
-    if isinstance(val, str):
-        try:
-            dt = datetime.fromisoformat(val)
-            return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-        except Exception:
-            return None
-    return None
+    return parse_dt_utc(val)
 
 
 @router.get("/dashboard")
@@ -65,7 +58,7 @@ async def get_admin_dashboard_metrics(
     admin: dict = Depends(require_admin),
 ):
     """Real-time analytics aggregated strictly from live store records (zero dummy data)."""
-    now = datetime.now(timezone.utc)
+    now = portal_now()
     today_key = now.strftime("%Y-%m-%d")
 
     all_users = list(store.users.values())
@@ -81,7 +74,7 @@ async def get_admin_dashboard_metrics(
     all_apps = list(store.applications.values())
     applications_today = 0
     for a in all_apps:
-        dt = _parse_dt(a.get("created_at"))
+        dt = to_portal_dt(a.get("created_at"))
         if dt and dt.strftime("%Y-%m-%d") == today_key:
             applications_today += 1
 
@@ -164,7 +157,7 @@ async def get_admin_dashboard_metrics(
         day_applied = 0
         day_shortlisted = 0
         for a in all_apps:
-            dt = _parse_dt(a.get("created_at"))
+            dt = to_portal_dt(a.get("created_at"))
             if dt and dt.strftime("%Y-%m-%d") == day_str:
                 day_applied += 1
                 if a.get("status") in ["Shortlisted", "Interview", "Interview Scheduled", "Selected"]:
@@ -315,6 +308,7 @@ async def get_admin_dashboard_metrics(
         "recent_applications": recent_apps,
         "recent_users": recent_users,
         "recent_activity": recent_activity,
+        "timezone_meta": get_portal_time_meta(),
     }
 
 
@@ -330,7 +324,7 @@ async def get_admin_visitors(
     admin: dict = Depends(require_admin),
 ):
     """Real website visitor analytics tracked from the public frontend (paginated, zero hardcoding)."""
-    now = datetime.now(timezone.utc)
+    now = portal_now()
     today_key = now.strftime("%Y-%m-%d")
     visits_data = store.visits or {}
     daily_map = visits_data.get("daily", {})
@@ -395,6 +389,7 @@ async def get_admin_visitors(
         "recorded_daily_pagination": recorded_meta,
         "recent": paged_recent,
         "recent_pagination": recent_meta,
+        "timezone_meta": get_portal_time_meta(),
     }
 
 
@@ -1833,6 +1828,7 @@ class MonetizationConfigUpdateRequest(BaseModel):
     default_job_expiry_days: Optional[int] = None
     max_applications_per_job: Optional[int] = None
     early_applicant_threshold: Optional[int] = None
+    portal_timezone: Optional[str] = None
 
 
 class DigestConfigUpdateRequest(BaseModel):
@@ -2274,7 +2270,7 @@ async def admin_export_csv(resource: str, admin: dict = Depends(require_admin)):
         raise HTTPException(status_code=400, detail="Unsupported export resource. Use: users, jobs, applications, or payments.")
 
     buf.seek(0)
-    filename = f"desijobs_{res_name}_{datetime.now(timezone.utc).strftime('%Y%m%d')}.csv"
+    filename = f"desijobs_{res_name}_{portal_now().strftime('%Y%m%d')}.csv"
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",
@@ -2293,7 +2289,8 @@ async def admin_system_health(admin: dict = Depends(require_admin)):
     total_employers = sum(1 for u in store.users.values() if u.get("role") == "employer")
     return {
         "status": "healthy",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": portal_now().isoformat(),
+        "timezone_meta": get_portal_time_meta(),
         "counts": {
             "users": sum(1 for u in store.users.values() if u.get("role") not in ("admin", "super_admin")),
             "employers": total_employers,

@@ -6,6 +6,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from app.core.config import settings
+from app.core.timezone_utils import portal_day_key, portal_now, to_portal_dt
 from app.services.email_service import send_email
 from app.services.seed_service import store
 
@@ -233,16 +234,17 @@ def _render_digest_html(user: Dict[str, Any], jobs: List[Dict[str, Any]], cfg: D
 
 async def run_weekly_digest_dispatch(force: bool = False, triggered_by: str = "scheduler") -> Dict[str, Any]:
     cfg = get_digest_config()
-    now = datetime.now(timezone.utc)
-    slot_key = now.strftime("%Y-%m-%d")
-    day_abbr = _WEEKDAY_MAP[now.weekday()]
+    now_utc = datetime.now(timezone.utc)
+    now_pt = to_portal_dt(now_utc) or portal_now()
+    slot_key = portal_day_key(now_utc)
+    day_abbr = _WEEKDAY_MAP[now_pt.weekday()]
 
     if not force:
         if not cfg.get("digest_enabled", True):
             return {"ran": False, "reason": "disabled", "sent_count": 0}
         if day_abbr not in (cfg.get("digest_days") or []):
             return {"ran": False, "reason": "not_scheduled_day", "sent_count": 0}
-        if now.hour < int(cfg.get("digest_send_hour_utc", 14)):
+        if now_utc.hour < int(cfg.get("digest_send_hour_utc", 14)):
             return {"ran": False, "reason": "before_send_hour", "sent_count": 0}
         if cfg.get("digest_last_slot_key") == slot_key:
             return {"ran": False, "reason": "already_sent_today", "sent_count": 0}
@@ -292,19 +294,20 @@ async def run_weekly_digest_dispatch(force: bool = False, triggered_by: str = "s
     if not isinstance(getattr(store, "monetization_config", None), dict):
         store.monetization_config = {}
     stored_dig = store.monetization_config.get("digest_policy") or _default_digest_config()
-    stored_dig["digest_last_run_at"] = now.isoformat()
+    now_run = datetime.now(timezone.utc)
+    stored_dig["digest_last_run_at"] = now_run.isoformat()
     stored_dig["digest_last_sent_count"] = sent_count
     stored_dig["digest_last_slot_key"] = slot_key
     store.monetization_config["digest_policy"] = stored_dig
 
     store.audit_logs.append({
-        "id": f"digrun_{int(now.timestamp())}",
+        "id": f"digrun_{int(now_run.timestamp())}",
         "admin_email": triggered_by,
         "action": "WEEKLY_DIGEST_SENT",
         "resource_type": "EMAIL_DIGEST",
         "resource_id": slot_key,
         "details": f"Sent weekly job digest ({len(jobs)} jobs) to {sent_count}/{len(recipients)} subscribers",
-        "timestamp": now,
+        "timestamp": now_run,
     })
     store.save_state(immediate=True, scope="core")
     return {

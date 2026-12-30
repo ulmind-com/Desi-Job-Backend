@@ -262,6 +262,7 @@ def _default_security_policy() -> Dict[str, Any]:
 def _default_monetization_config() -> Dict[str, Any]:
     stripe_key = (settings.STRIPE_SECRET_KEY or "").strip()
     return {
+        "portal_timezone": "America/New_York",
         "job_contact_free_visible": True,
         "job_view_quota_enabled": True,
         "skill_based_free_jobs_enabled": True,
@@ -429,7 +430,9 @@ class InMemoryStore:
                 self.visits["recent"] = recent[-40:]
                 changed = True
 
-            today_key = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            from app.core.timezone_utils import portal_day_key
+
+            today_key = portal_day_key()
             daily = self.visits.get("daily")
             if isinstance(daily, dict):
                 for day_key, entry in daily.items():
@@ -938,8 +941,10 @@ class InMemoryStore:
         visitor_id: Optional[str] = None,
         referrer: Optional[str] = None,
     ) -> Dict[str, Any]:
+        from app.core.timezone_utils import portal_day_key
+
         now = datetime.now(timezone.utc)
-        today_key = now.strftime("%Y-%m-%d")
+        today_key = portal_day_key(now)
 
         self.visits["total_visits"] = int(self.visits.get("total_visits", 0)) + 1
         uid = (visitor_id or "").strip()

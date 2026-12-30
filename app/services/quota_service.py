@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
+from app.core.timezone_utils import get_portal_time_meta, normalize_portal_timezone
 from app.services.seed_service import _default_monetization_config, store
 
 
@@ -145,6 +146,7 @@ def get_monetization_config() -> Dict[str, Any]:
     stripe_source = "admin" if admin_sk.startswith("sk_") else ("env" if env_sk.startswith("sk_") else "none")
     auth_cms = (getattr(store, "site_content", None) or {}).get("auth_signup") or {}
     post_cms = (getattr(store, "site_content", None) or {}).get("post_job") or {}
+    tz_meta = get_portal_time_meta(merged.get("portal_timezone"))
 
     return {
         "job_contact_free_visible": bool(merged.get("job_contact_free_visible", True)),
@@ -260,6 +262,12 @@ def get_monetization_config() -> Dict[str, Any]:
         "default_job_expiry_days": max(0, int(merged.get("default_job_expiry_days") if merged.get("default_job_expiry_days") is not None else 0)),
         "max_applications_per_job": max(0, int(merged.get("max_applications_per_job") if merged.get("max_applications_per_job") is not None else 0)),
         "early_applicant_threshold": max(1, int(merged.get("early_applicant_threshold") or 10)),
+        "portal_timezone": tz_meta["portal_timezone"],
+        "portal_timezone_abbr": tz_meta["portal_timezone_abbr"],
+        "portal_timezone_label": tz_meta["portal_timezone_label"],
+        "portal_current_time": tz_meta["portal_current_time"],
+        "portal_utc_offset": tz_meta["portal_utc_offset"],
+        "available_timezones": tz_meta["available_timezones"],
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
@@ -326,10 +334,12 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "default_job_expiry_days",
         "max_applications_per_job",
         "early_applicant_threshold",
+        "portal_timezone",
     ):
         if k in updates and updates[k] is not None:
-            raw_stored[k] = updates[k]
-            cur[k] = updates[k]
+            val = normalize_portal_timezone(str(updates[k])) if k == "portal_timezone" else updates[k]
+            raw_stored[k] = val
+            cur[k] = val
 
     # Store secrets ONLY when a real new value (non-masked) is explicitly supplied
     new_sk = str(updates.get("stripe_secret_key") or "").strip()
