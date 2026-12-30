@@ -31,6 +31,7 @@ from app.services.telemetry_service import (
     get_visitor_telemetry_detail,
     remove_allowed_email,
     remove_allowed_ip,
+    sweep_and_block_vpn_datacenter,
     sweep_idle_sessions,
     update_cookie_config,
     update_security_policy,
@@ -421,6 +422,8 @@ class SecurityPolicyUpdateRequest(BaseModel):
     proxy_block_message: Optional[str] = None
     block_proxy_vpn: Optional[bool] = None
     block_datacenter_vpn: Optional[bool] = None
+    auto_ban_vpn_ips: Optional[bool] = None
+    auto_ban_scanners: Optional[bool] = None
     persistent_sessions_enabled: Optional[bool] = None
     session_idle_timeout_minutes: Optional[int] = None
     block_scraper_bots: Optional[bool] = None
@@ -592,6 +595,13 @@ async def admin_enforce_non_us_and_proxy_block(admin: dict = Depends(require_adm
 
     store.save_state(immediate=True, scope="telemetry")
     return {"ok": True, "newly_blocked_ips": added_count, "security_policy": pol}
+
+
+@router.post("/security/block-all-vpn-datacenter")
+async def admin_block_all_vpn_datacenter(admin: dict = Depends(require_admin)):
+    """Block all cached/known VPN, Proxy, Tor & Datacenter spy IPs while leaving home ISPs open."""
+    res = sweep_and_block_vpn_datacenter(admin_email=admin.get("email", "admin"))
+    return {"ok": True, **res}
 
 
 @router.post("/security/block-ip")

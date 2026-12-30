@@ -81,15 +81,24 @@ SCRAPER_AUTOMATION_SIGNATURES: List[Tuple[str, str]] = [
 
 SUSPICIOUS_PATH_PATTERNS = re.compile(
     r"(/\.env|/\.git|/wp-login|/wp-admin|/xmlrpc\.php|/phpmyadmin|/pma\b|"
-    r"/config\.php|/actuator|/\.aws|/cgi-bin/|\.\./|<script|union\s+select|"
+    r"/config\.php|/actuator|/\.aws|/cgi-bin/|/bare/?$|/openapi\.json|/swagger|/redoc|\.\./|<script|union\s+select|"
     r"select\s+.*\s+from|drop\s+table|\bor\s+1\s*=\s*1)",
     re.IGNORECASE,
 )
 
 CLOUD_HOSTING_ISP_KEYWORDS = (
     "amazon", "aws", "google cloud", "microsoft azure", "digitalocean",
-    "linode", "akamai", "vultr", "hetzner", "ovh", "contabo", "leaseweb",
+    "linode", "akamai connected", "vultr", "hetzner", "ovh", "contabo", "leaseweb",
     "oracle cloud", "choopa", "m247", "scaleway", "datacamp", "ionos",
+    "hosthatch", "coloup", "orion network", "clouvider", "stark industries",
+    "tzulo", "quadranet", "psychz", "multacom", "frantech", "buyvm", "zenlayer",
+    "alibaba", "tencent", "ramnode",
+)
+
+VPN_ISP_KEYWORDS = (
+    "nordvpn", "protonvpn", "mullvad", "surfshark", "expressvpn",
+    "private internet access", "cyberghost", "ipvanish", "windscribe",
+    "torguard", "brightdata", "luminati", "oxylabs", "smartproxy", "packetstream",
 )
 
 
@@ -264,16 +273,18 @@ async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
             if r.status_code == 200:
                 d = r.json()
                 if d.get("status") == "success":
+                    isp_val = d.get("isp") or d.get("org") or "Unknown ISP"
+                    isp_hay = f"{isp_val} {d.get('org') or ''} {d.get('as') or ''}".lower()
                     geo = {
                         "country": d.get("country") or cf_country or "Unknown",
                         "country_code": d.get("countryCode") or cf_country or "",
                         "region": d.get("regionName") or "",
                         "city": d.get("city") or "Unknown",
-                        "isp": d.get("isp") or d.get("org") or "Unknown ISP",
+                        "isp": isp_val,
                         "org": d.get("org") or "",
                         "asn": d.get("as") or "",
-                        "hosting": bool(d.get("hosting", False)),
-                        "proxy": bool(d.get("proxy", False)),
+                        "hosting": bool(d.get("hosting", False) or any(k in isp_hay for k in CLOUD_HOSTING_ISP_KEYWORDS)),
+                        "proxy": bool(d.get("proxy", False) or any(k in isp_hay for k in VPN_ISP_KEYWORDS)),
                         "mobile": bool(d.get("mobile", False)),
                         "resolved": True,
                         "resolved_at": _now().isoformat(),
@@ -291,6 +302,7 @@ async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
                         conn = d2.get("connection") or {}
                         sec = d2.get("security") or {}
                         isp_val = conn.get("isp") or conn.get("org") or "Unknown ISP"
+                        isp_hay = f"{isp_val} {conn.get('org') or ''} {conn.get('asn') or ''}".lower()
                         geo = {
                             "country": d2.get("country") or cf_country or "Unknown",
                             "country_code": d2.get("country_code") or cf_country or "",
@@ -299,8 +311,8 @@ async def _fetch_and_cache_geo(ip: str, cf_country: str = "") -> Dict[str, Any]:
                             "isp": isp_val,
                             "org": conn.get("org") or "",
                             "asn": str(conn.get("asn") or ""),
-                            "hosting": bool(sec.get("hosting") or any(k in isp_val.lower() for k in CLOUD_HOSTING_ISP_KEYWORDS)),
-                            "proxy": bool(sec.get("proxy") or sec.get("vpn") or sec.get("tor")),
+                            "hosting": bool(sec.get("hosting") or any(k in isp_hay for k in CLOUD_HOSTING_ISP_KEYWORDS)),
+                            "proxy": bool(sec.get("proxy") or sec.get("vpn") or sec.get("tor") or any(k in isp_hay for k in VPN_ISP_KEYWORDS)),
                             "mobile": False,
                             "resolved": True,
                             "resolved_at": _now().isoformat(),
@@ -1137,6 +1149,8 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         ).strip(),
         "block_proxy_vpn": bool(merged.get("block_proxy_vpn", True)),
         "block_datacenter_vpn": bool(merged.get("block_datacenter_vpn", True)),
+        "auto_ban_vpn_ips": bool(merged.get("auto_ban_vpn_ips", True)),
+        "auto_ban_scanners": bool(merged.get("auto_ban_scanners", True)),
         "persistent_sessions_enabled": bool(merged.get("persistent_sessions_enabled", True)),
         "session_idle_timeout_minutes": sess_timeout,
         "block_scraper_bots": bool(merged.get("block_scraper_bots", True)),
@@ -1145,9 +1159,22 @@ def _normalize_security_policy(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "blocked_bot_agents": blocked_agents,
         "blocked_bot_isps": blocked_isps,
         "geo_proxy_policy_v1": bool(merged.get("geo_proxy_policy_v1", True)),
+        "vpn_anti_spy_v3": bool(merged.get("vpn_anti_spy_v3", True)),
         "updated_at": merged.get("updated_at"),
         "updated_by": merged.get("updated_by"),
     }
+
+
+def _match_blocked_isp(geo: Optional[Dict[str, Any]], pol: Dict[str, Any]) -> Optional[str]:
+    if not geo:
+        return None
+    isp_hay = f"{geo.get('isp') or ''} {geo.get('org') or ''} {geo.get('asn') or ''}".lower()
+    if not isp_hay.strip():
+        return None
+    for isp_kw in pol.get("blocked_bot_isps") or []:
+        if isp_kw and isp_kw in isp_hay:
+            return isp_kw
+    return None
 
 
 def _match_blocked_bot(
@@ -1161,11 +1188,9 @@ def _match_blocked_bot(
     for pat in pol.get("blocked_bot_agents") or []:
         if pat and pat in ua_low:
             return (True, pol["block_message"], f"bot_blocked:{pat}")
-    if geo:
-        isp_hay = f"{geo.get('isp') or ''} {geo.get('org') or ''} {geo.get('asn') or ''}".lower()
-        for isp_kw in pol.get("blocked_bot_isps") or []:
-            if isp_kw and isp_kw in isp_hay:
-                return (True, pol["block_message"], f"isp_blocked:{isp_kw}")
+    isp_kw = _match_blocked_isp(geo, pol)
+    if isp_kw:
+        return (True, pol["proxy_block_message"], f"isp_blocked:{isp_kw}")
     if pol.get("block_automation_tools"):
         ua_info = parse_user_agent(ua)
         if ua_info.get("is_automation_tool"):
@@ -1211,6 +1236,8 @@ def get_security_policy() -> Dict[str, Any]:
         "proxy_block_message": pol["proxy_block_message"],
         "block_proxy_vpn": pol["block_proxy_vpn"],
         "block_datacenter_vpn": pol["block_datacenter_vpn"],
+        "auto_ban_vpn_ips": pol["auto_ban_vpn_ips"],
+        "auto_ban_scanners": pol["auto_ban_scanners"],
         "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
         "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
         "block_scraper_bots": pol["block_scraper_bots"],
@@ -1289,6 +1316,8 @@ def get_public_security_policy() -> Dict[str, Any]:
         "blocked_proxy_ips": proxy_ips[:200],
         "block_proxy_vpn": pol["block_proxy_vpn"],
         "block_datacenter_vpn": pol["block_datacenter_vpn"],
+        "auto_ban_vpn_ips": pol["auto_ban_vpn_ips"],
+        "auto_ban_scanners": pol["auto_ban_scanners"],
         "proxy_block_message": pol["proxy_block_message"],
         "persistent_sessions_enabled": pol["persistent_sessions_enabled"],
         "session_idle_timeout_minutes": pol["session_idle_timeout_minutes"],
@@ -1315,6 +1344,8 @@ def update_security_policy(updates: Dict[str, Any], admin_email: str = "admin") 
         "proxy_block_message",
         "block_proxy_vpn",
         "block_datacenter_vpn",
+        "auto_ban_vpn_ips",
+        "auto_ban_scanners",
         "persistent_sessions_enabled",
         "session_idle_timeout_minutes",
         "block_scraper_bots",
@@ -1560,14 +1591,167 @@ async def resolve_request_country_code(request: Request, ip: str) -> str:
     return ""
 
 
+def _auto_ban_offending_ip(ip: str, reason: str, threat_flag: str, pol: Dict[str, Any]) -> None:
+    """Automatically ban a confirmed VPN/Proxy/Datacenter/Scanner IP and invalidate Edge policy cache."""
+    norm_ip = (ip or "").strip()
+    if not norm_ip or is_private_ip(norm_ip) or norm_ip in set(pol.get("allowed_ips") or []):
+        return
+    now_iso = _now().isoformat()
+    changed = False
+    if norm_ip not in store.blocked_ips:
+        store.blocked_ips[norm_ip] = {
+            "ip": norm_ip,
+            "reason": reason[:240],
+            "blocked_by": "auto_anti_spy_shield",
+            "blocked_at": now_iso,
+        }
+        pol_mut = dict(store.security_policy or {})
+        pol_mut["updated_at"] = now_iso
+        store.security_policy = pol_mut
+        changed = True
+    for prof in store.visitor_profiles.values():
+        if prof.get("ip") == norm_ip:
+            prof["is_suspicious"] = True
+            prof["traffic_type"] = "suspicious"
+            prof["risk_score"] = max(int(prof.get("risk_score") or 0), 85)
+            flags = list(prof.get("threat_flags") or [])
+            if threat_flag and threat_flag not in flags:
+                flags.append(threat_flag)
+                prof["threat_flags"] = flags[-10:]
+            changed = True
+    if changed:
+        store.save_state(immediate=False, scope="all")
+
+
+def sweep_and_block_vpn_datacenter(admin_email: str = "admin") -> Dict[str, Any]:
+    """Sweep all cached telemetry profiles and auto-block VPN, Proxy & Datacenter IPs (leaving home ISPs open)."""
+    pol = _normalize_security_policy(store.security_policy)
+    allowed_set = set(pol.get("allowed_ips") or [])
+    now_iso = _now().isoformat()
+    added_count = 0
+
+    for prof in store.visitor_profiles.values():
+        ip = str(prof.get("ip") or "").strip()
+        if not ip or is_private_ip(ip) or ip in allowed_set or prof.get("user_role") in ("admin", "super_admin"):
+            continue
+        geo_like = {"isp": prof.get("isp"), "org": prof.get("org"), "asn": prof.get("asn")}
+        matched_kw = _match_blocked_isp(geo_like, pol)
+        is_vpn_or_dc = bool(prof.get("proxy") or prof.get("hosting") or matched_kw)
+        if is_vpn_or_dc:
+            prof["is_suspicious"] = True
+            prof["traffic_type"] = "suspicious"
+            prof["risk_score"] = max(int(prof.get("risk_score") or 0), 85)
+            label = f"Blocked VPN/Datacenter ({prof.get('isp') or matched_kw or 'Proxy'})"
+            flags = list(prof.get("threat_flags") or [])
+            if label not in flags:
+                flags.append(label)
+                prof["threat_flags"] = flags[-10:]
+            if ip not in store.blocked_ips:
+                store.blocked_ips[ip] = {
+                    "ip": ip,
+                    "reason": label,
+                    "blocked_by": admin_email,
+                    "blocked_at": now_iso,
+                }
+                added_count += 1
+
+    pol_updated = update_security_policy(
+        {"block_proxy_vpn": True, "block_datacenter_vpn": True, "auto_ban_vpn_ips": True},
+        admin_email=admin_email,
+    )
+    return {"newly_blocked_ips": added_count, "security_policy": pol_updated}
+
+
+async def check_ip_access(
+    ip: str,
+    ua: str = "",
+    cf_country: str = "",
+    cf_asn: str = "",
+    cf_org: str = "",
+    path: str = "/",
+) -> Dict[str, Any]:
+    """Real-time Edge IP/ASN/ISP verification + automatic VPN/Datacenter ban before SSR HTML render."""
+    norm_ip = (ip or "").strip()
+    pol = _normalize_security_policy(store.security_policy)
+    if not norm_ip or is_private_ip(norm_ip):
+        return {"allowed": True, "reason": "local"}
+    if norm_ip in set(pol["allowed_ips"]):
+        return {"allowed": True, "reason": "allowed_ip"}
+    if norm_ip in store.blocked_ips:
+        reason = (store.blocked_ips[norm_ip] or {}).get("reason") or pol["block_message"]
+        return {"allowed": False, "reason": "ip_blocked", "message": str(reason)}
+
+    ua_str = (ua or "").strip()
+    if is_trusted_search_crawler(ua_str, pol):
+        return {"allowed": True, "reason": "trusted_crawler"}
+
+    cf_cc = (cf_country or "").strip().upper()
+    if pol.get("block_proxy_vpn") and cf_cc == "T1":
+        if pol.get("auto_ban_vpn_ips", True):
+            _auto_ban_offending_ip(norm_ip, "Auto-blocked Tor exit node", "Tor exit node", pol)
+        return {"allowed": False, "reason": "proxy_blocked:tor", "message": pol["proxy_block_message"]}
+
+    edge_geo = {"isp": cf_org, "org": cf_org, "asn": cf_asn}
+    edge_kw = _match_blocked_isp(edge_geo, pol)
+    if (pol.get("block_proxy_vpn") or pol.get("block_datacenter_vpn")) and edge_kw:
+        msg_reason = f"Auto-blocked VPN/Datacenter ISP ({cf_org or edge_kw})"
+        if pol.get("auto_ban_vpn_ips", True):
+            _auto_ban_offending_ip(norm_ip, msg_reason, f"Blocked Datacenter/VPN ({edge_kw})", pol)
+        return {"allowed": False, "reason": f"isp_blocked:{edge_kw}", "message": pol["proxy_block_message"]}
+
+    if pol.get("block_scraper_bots"):
+        bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua_str, edge_geo, pol)
+        if bot_hit:
+            if pol.get("auto_ban_scanners", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked scraper/bot ({bot_reason})", bot_reason, pol)
+            return {"allowed": False, "reason": bot_reason, "message": bot_msg}
+
+    if pol.get("auto_ban_scanners", True) and SUSPICIOUS_PATH_PATTERNS.search(path or ""):
+        _auto_ban_offending_ip(norm_ip, f"Auto-blocked recon probe ({path})", f"Suspicious path probe ({path})", pol)
+        return {"allowed": False, "reason": "scanner_probe", "message": pol["block_message"]}
+
+    geo: Optional[Dict[str, Any]] = None
+    need_geo = bool(
+        pol.get("block_proxy_vpn")
+        or pol.get("block_datacenter_vpn")
+        or pol.get("geo_restriction_enabled")
+        or (pol.get("block_scraper_bots") and pol.get("blocked_bot_isps"))
+    )
+    if need_geo:
+        cached_geo = store.ip_geo_cache.get(norm_ip)
+        geo = cached_geo if (cached_geo and cached_geo.get("resolved")) else await _fetch_and_cache_geo(norm_ip, cf_cc)
+        isp_kw = _match_blocked_isp(geo, pol)
+        is_vpn_dc = bool(
+            (pol.get("block_proxy_vpn") and (geo.get("proxy") or (isp_kw is not None)))
+            or (pol.get("block_datacenter_vpn") and (geo.get("hosting") or (isp_kw is not None)))
+        )
+        if is_vpn_dc:
+            isp_lbl = geo.get("isp") or isp_kw or ("Proxy/VPN" if geo.get("proxy") else "Datacenter")
+            if pol.get("auto_ban_vpn_ips", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked VPN/Datacenter ({isp_lbl})", f"VPN/Datacenter IP ({isp_lbl})", pol)
+            return {"allowed": False, "reason": "proxy_blocked:vpn_datacenter", "message": pol["proxy_block_message"]}
+
+    if pol["geo_restriction_enabled"]:
+        cc = (
+            cf_cc
+            if (len(cf_cc) == 2 and cf_cc not in ("XX", "T1"))
+            else str((geo or {}).get("country_code") or "").strip().upper()
+        )
+        allowed_countries = set(pol["allowed_countries"])
+        if allowed_countries and cc and cc not in allowed_countries:
+            return {"allowed": False, "reason": f"country_blocked:{cc}", "message": pol["block_message"]}
+
+    return {"allowed": True, "reason": "ok"}
+
+
 async def evaluate_request_access(
     request: Request,
     ip: str,
     user_payload: Optional[Dict[str, Any]] = None,
 ) -> Tuple[bool, str, str]:
     """
-    Evaluate whether an incoming request should be blocked by IP blocklist, proxy/VPN/Tor detection,
-    bot/ISP rules, or non-US geo policy. Allowlisted IPs & Admin JWTs bypass cleanly.
+    Evaluate whether an incoming request should be blocked by IP blocklist, proxy/VPN/Tor/Datacenter detection,
+    bot/ISP/scanner rules, or non-US geo policy. Allowlisted IPs & Admin JWTs bypass cleanly.
     Returns (is_blocked, detail_message, reason_code).
     """
     norm_ip = (ip or "").strip()
@@ -1592,13 +1776,20 @@ async def evaluate_request_access(
 
     ua = (request.headers.get("user-agent") or "")
     cf_cc = (request.headers.get("cf-ipcountry") or "").strip().upper()
+    req_path = request.url.path or "/"
 
     # Never block verified Search / AI Search Engine crawlers (Googlebot, Bingbot, GPTBot, PerplexityBot, ClaudeBot) on public GET/HEAD reads
     if request.method in ("GET", "HEAD") and is_trusted_search_crawler(ua, pol):
         return (False, "", "")
 
+    if pol.get("auto_ban_scanners", True) and SUSPICIOUS_PATH_PATTERNS.search(req_path):
+        _auto_ban_offending_ip(norm_ip, f"Auto-blocked recon probe ({req_path})", f"Suspicious probe ({req_path})", pol)
+        return (True, pol["block_message"], "scanner_probe")
+
     # Immediate Tor / anonymized proxy header block
     if pol.get("block_proxy_vpn") and cf_cc == "T1":
+        if pol.get("auto_ban_vpn_ips", True):
+            _auto_ban_offending_ip(norm_ip, "Auto-blocked Tor exit node", "Tor exit node", pol)
         return (True, pol["proxy_block_message"], "proxy_blocked:tor")
 
     geo: Optional[Dict[str, Any]] = None
@@ -1606,15 +1797,24 @@ async def evaluate_request_access(
     if need_geo_check:
         cached_geo = store.ip_geo_cache.get(norm_ip)
         geo = cached_geo if (cached_geo and cached_geo.get("resolved")) else await _fetch_and_cache_geo(norm_ip, cf_cc)
-        if pol.get("block_proxy_vpn") and geo.get("proxy"):
+        isp_kw = _match_blocked_isp(geo, pol)
+        if pol.get("block_proxy_vpn") and (geo.get("proxy") or isp_kw is not None):
+            isp_lbl = geo.get("isp") or isp_kw or "Proxy/VPN"
+            if pol.get("auto_ban_vpn_ips", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked VPN/Proxy ({isp_lbl})", f"VPN/Proxy ({isp_lbl})", pol)
             return (True, pol["proxy_block_message"], "proxy_blocked:vpn_proxy")
-        if pol.get("block_datacenter_vpn") and geo.get("hosting"):
+        if pol.get("block_datacenter_vpn") and (geo.get("hosting") or isp_kw is not None):
+            isp_lbl = geo.get("isp") or isp_kw or "Datacenter"
+            if pol.get("auto_ban_vpn_ips", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked Datacenter VPN ({isp_lbl})", f"Datacenter ({isp_lbl})", pol)
             return (True, pol["proxy_block_message"], "proxy_blocked:datacenter_vpn")
 
     if pol.get("block_scraper_bots"):
         # Fast path: check UA and ISP against bot/scraper rules
         bot_hit, bot_msg, bot_reason = _match_blocked_bot(ua, geo, pol)
         if bot_hit:
+            if pol.get("auto_ban_scanners", True):
+                _auto_ban_offending_ip(norm_ip, f"Auto-blocked bot/scraper ({bot_reason})", bot_reason, pol)
             return (True, bot_msg, bot_reason)
 
     if pol["geo_restriction_enabled"]:
@@ -1848,12 +2048,20 @@ def build_admin_traffic_intelligence(
         v_ip = prof.get("ip") or ""
         v_allowed = v_ip in allowed_ip_set
         v_pol_hit = False
-        if not v_allowed and norm_pol.get("block_scraper_bots"):
-            v_pol_hit, _, _ = _match_blocked_bot(
-                prof.get("user_agent") or "",
-                {"isp": prof.get("isp"), "org": prof.get("org"), "asn": prof.get("asn")},
-                norm_pol,
-            )
+        if not v_allowed:
+            geo_like = {"isp": prof.get("isp"), "org": prof.get("org"), "asn": prof.get("asn")}
+            if (
+                (norm_pol.get("block_proxy_vpn") and prof.get("proxy"))
+                or (norm_pol.get("block_datacenter_vpn") and prof.get("hosting"))
+                or ((norm_pol.get("block_proxy_vpn") or norm_pol.get("block_datacenter_vpn")) and _match_blocked_isp(geo_like, norm_pol) is not None)
+            ):
+                v_pol_hit = True
+            elif norm_pol.get("block_scraper_bots"):
+                v_pol_hit, _, _ = _match_blocked_bot(
+                    prof.get("user_agent") or "",
+                    geo_like,
+                    norm_pol,
+                )
         visitors_all.append({
             **prof,
             "visited_pages": slim_trail,

@@ -25,6 +25,7 @@ from app.services.telemetry_service import (
     EMAIL_BYPASS_COOKIE_NAME,
     EMAIL_BYPASS_TTL_SECONDS,
     auto_allow_ip_for_authorized_email,
+    check_ip_access,
     create_email_bypass_token,
     evaluate_request_access,
     extract_client_ip,
@@ -75,13 +76,16 @@ async def lifespan(app: FastAPI):
     await close_http_client()
     await db_manager.close()
 
+_is_prod = str(settings.ENVIRONMENT or "").strip().lower() == "production"
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Production-Ready Full-Stack Job Portal & Recruitment Platform REST API",
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc"
+    docs_url=None if _is_prod else "/docs",
+    redoc_url=None if _is_prod else "/redoc",
+    openapi_url=None if _is_prod else "/openapi.json",
 )
 
 gateway_cache.max_entries = max(32, int(settings.GATEWAY_CACHE_MAX_ENTRIES or 256))
@@ -98,7 +102,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
     path = request.url.path or "/"
     method = request.method.upper()
 
-    if method == "OPTIONS" or path.startswith(("/uploads", "/health", "/docs", "/redoc", "/openapi.json")):
+    if method == "OPTIONS" or path.startswith(("/uploads", "/health")) or (not _is_prod and path.startswith(("/docs", "/redoc", "/openapi.json"))):
         return await call_next(request)
 
     ip = extract_client_ip(request)
@@ -115,6 +119,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
         in (
             "/",
             "/api/v1/security/policy",
+            "/api/v1/security/check-ip",
             "/api/v1/security/request-email-access",
             "/api/v1/security/verify-email-access",
             "/api/v1/security/verify-pass",
@@ -363,6 +368,28 @@ async def read_public_security_policy(request: Request, response: Response):
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
     return policy
+
+
+@app.get("/api/v1/security/check-ip", tags=["Security"])
+async def check_visitor_ip_access(
+    request: Request,
+    ip: Optional[str] = Query(default=None),
+    cc: Optional[str] = Query(default=None),
+    asn: Optional[str] = Query(default=None),
+    org: Optional[str] = Query(default=None),
+    ua: Optional[str] = Query(default=None),
+    path: Optional[str] = Query(default="/"),
+):
+    """Real-time Edge IP/ASN/VPN/Datacenter verification called before SSR page render."""
+    target_ip = (ip or "").strip() or extract_client_ip(request)
+    return await check_ip_access(
+        ip=target_ip,
+        ua=(ua or request.headers.get("user-agent") or ""),
+        cf_country=(cc or request.headers.get("cf-ipcountry") or ""),
+        cf_asn=(asn or ""),
+        cf_org=(org or ""),
+        path=(path or "/"),
+    )
 
 
 @app.post("/api/v1/security/request-email-access", tags=["Security"])

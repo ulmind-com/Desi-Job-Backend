@@ -166,6 +166,56 @@ def _default_cookie_config() -> Dict[str, Any]:
     }
 
 
+DEFAULT_SPY_AND_VPN_ISPS = [
+    "facebook, inc.",
+    "hosthatch",
+    "coloup",
+    "m247",
+    "datacamp",
+    "orion network",
+    "digitalocean",
+    "ovh",
+    "hetzner",
+    "vultr",
+    "linode",
+    "akamai connected",
+    "choopa",
+    "contabo",
+    "leaseweb",
+    "scaleway",
+    "ionos",
+    "clouvider",
+    "stark industries",
+    "tzulo",
+    "quadranet",
+    "psychz",
+    "multacom",
+    "frantech",
+    "buyvm",
+    "zenlayer",
+    "nordvpn",
+    "protonvpn",
+    "mullvad",
+    "surfshark",
+    "expressvpn",
+    "private internet access",
+    "cyberghost",
+    "ipvanish",
+    "windscribe",
+    "torguard",
+    "brightdata",
+    "luminati",
+    "oxylabs",
+    "smartproxy",
+    "amazon technologies",
+    "google cloud",
+    "microsoft azure",
+    "oracle cloud",
+    "alibaba",
+    "tencent",
+]
+
+
 def _default_security_policy() -> Dict[str, Any]:
     return {
         "geo_restriction_enabled": False,
@@ -175,6 +225,11 @@ def _default_security_policy() -> Dict[str, Any]:
         "allowed_emails": [],
         "allowed_email_meta": {},
         "block_message": "Access to Desi Jobs is currently restricted to authorized regions and approved IP addresses.",
+        "proxy_block_message": "Access via Proxy, VPN, Tor, or anonymized datacenter network is blocked by Desi Jobs security policy.",
+        "block_proxy_vpn": True,
+        "block_datacenter_vpn": True,
+        "auto_ban_vpn_ips": True,
+        "auto_ban_scanners": True,
         "persistent_sessions_enabled": True,
         "session_idle_timeout_minutes": 0,
         "block_scraper_bots": True,
@@ -197,9 +252,7 @@ def _default_security_policy() -> Dict[str, Any]:
             "sogou",
             "amazonbot",
         ],
-        "blocked_bot_isps": [
-            "facebook, inc.",
-        ],
+        "blocked_bot_isps": list(DEFAULT_SPY_AND_VPN_ISPS),
         "updated_at": None,
         "updated_by": None,
     }
@@ -477,6 +530,24 @@ class InMemoryStore:
                 "allowed_emails": existing_emails,
                 "allowed_email_meta": meta_e,
                 "email_allowlist_v1": True,
+            }
+        if not raw_sec.get("vpn_anti_spy_v3"):
+            existing_isps = [
+                str(s).strip().lower()
+                for s in (raw_sec.get("blocked_bot_isps") or [])
+                if str(s).strip()
+            ]
+            for isp_kw in DEFAULT_SPY_AND_VPN_ISPS:
+                if isp_kw not in existing_isps:
+                    existing_isps.append(isp_kw)
+            raw_sec = {
+                **raw_sec,
+                "block_proxy_vpn": True,
+                "block_datacenter_vpn": True,
+                "auto_ban_vpn_ips": True,
+                "auto_ban_scanners": True,
+                "blocked_bot_isps": existing_isps,
+                "vpn_anti_spy_v3": True,
             }
         merged_sec = {
             **_default_security_policy(),
