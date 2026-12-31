@@ -1829,6 +1829,18 @@ class MonetizationConfigUpdateRequest(BaseModel):
     max_applications_per_job: Optional[int] = None
     early_applicant_threshold: Optional[int] = None
     portal_timezone: Optional[str] = None
+    wallet_enabled: Optional[bool] = None
+    wallet_p2p_enabled: Optional[bool] = None
+    wallet_topup_enabled: Optional[bool] = None
+    wallet_pay_for_unlocks_enabled: Optional[bool] = None
+    wallet_min_transfer_usd: Optional[float] = None
+    wallet_max_transfer_usd: Optional[float] = None
+    wallet_daily_transfer_limit_usd: Optional[float] = None
+    wallet_transfer_fee_pct: Optional[float] = None
+    wallet_min_topup_usd: Optional[float] = None
+    wallet_max_topup_usd: Optional[float] = None
+    wallet_preset_amounts_usd: Optional[List[float]] = None
+    wallet_welcome_bonus_usd: Optional[float] = None
 
 
 class DigestConfigUpdateRequest(BaseModel):
@@ -1939,6 +1951,62 @@ async def admin_list_payments(
         "payments": paged,
         **meta,
     }
+
+
+class AdminWalletAdjustRequest(BaseModel):
+    user_id: str
+    amount_usd: float
+    action_type: str = "credit"  # "credit" or "debit"
+    reason: str = "Admin wallet adjustment"
+
+
+class AdminWalletFreezeRequest(BaseModel):
+    frozen: bool
+
+
+@router.get("/wallets")
+async def get_admin_wallets(
+    q: str = Query(""),
+    page: int = Query(1, ge=1),
+    limit: int = Query(20, ge=1, le=50),
+    tx_page: int = Query(1, ge=1),
+    tx_limit: int = Query(25, ge=1, le=100),
+    admin: dict = Depends(require_admin),
+):
+    from app.services.wallet_service import admin_list_wallets
+
+    return admin_list_wallets(q=q, page=page, limit=limit, tx_page=tx_page, tx_limit=tx_limit)
+
+
+@router.post("/wallets/adjust")
+async def admin_adjust_user_wallet(
+    req: AdminWalletAdjustRequest,
+    admin: dict = Depends(require_admin),
+):
+    from app.services.wallet_service import admin_adjust_wallet
+
+    return admin_adjust_wallet(
+        user_id=req.user_id,
+        amount_usd=req.amount_usd,
+        action_type=req.action_type,
+        reason=req.reason,
+        admin_email=admin.get("email", "admin"),
+    )
+
+
+@router.post("/wallets/{user_id}/freeze")
+async def admin_freeze_user_wallet(
+    user_id: str,
+    req: AdminWalletFreezeRequest,
+    admin: dict = Depends(require_admin),
+):
+    from app.services.wallet_service import admin_set_wallet_freeze
+
+    return admin_set_wallet_freeze(
+        user_id=user_id,
+        frozen=req.frozen,
+        admin_email=admin.get("email", "admin"),
+    )
 
 
 class AssignHiringManagerRequest(BaseModel):

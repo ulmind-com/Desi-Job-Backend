@@ -40,7 +40,7 @@ from app.services.telemetry_service import (
 )
 from app.routers import (
     auth, users, jobs, applications, resumes,
-    categories, admin, notifications, health, content, locations, analytics, billing, chat
+    categories, admin, notifications, health, content, locations, analytics, billing, chat, wallet
 )
 
 logging.basicConfig(
@@ -293,6 +293,7 @@ async def telemetry_and_security_middleware(request: Request, call_next):
             "/api/v1/notifications",
             "/api/v1/chat",
             "/api/v1/resumes/my",
+            "/api/v1/wallet",
         ))
         or ((path == "/api/v1/jobs" or path.startswith("/api/v1/jobs/")) and not path.startswith("/api/v1/jobs/my"))
     )
@@ -357,6 +358,7 @@ app.include_router(locations.router, prefix=api_prefix)
 app.include_router(analytics.router, prefix=api_prefix)
 app.include_router(billing.router, prefix=api_prefix)
 app.include_router(chat.router, prefix=api_prefix)
+app.include_router(wallet.router, prefix=api_prefix)
 
 @app.get("/")
 async def root():

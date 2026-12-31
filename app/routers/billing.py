@@ -75,7 +75,7 @@ def _sanitize_return_path(path: str) -> str:
         if not pair:
             continue
         key = pair.split("=", 1)[0]
-        if key in ("stripe_checkout", "session_id"):
+        if key in ("stripe_checkout", "wallet_topup", "session_id"):
             continue
         kept_pairs.append(pair)
     return f"{safe_path}?{'&'.join(kept_pairs)}" if kept_pairs else safe_path
@@ -110,7 +110,7 @@ async def read_public_monetization_config(request: Request, response: Response):
         f"{public_cfg.get('job_cooldown_unit')}:{public_cfg.get('job_free_refill_limit')}:{public_cfg.get('chat_free_partner_limit')}:"
         f"{public_cfg.get('allow_job_apply_enabled')}:{public_cfg.get('stripe_enabled')}:{public_cfg.get('stripe_configured')}:"
         f"{public_cfg.get('announcement_bar_enabled')}:{public_cfg.get('announcement_bar_text')}:{public_cfg.get('maintenance_mode_enabled')}:"
-        f"{public_cfg.get('early_applicant_threshold')}:{public_cfg.get('featured_jobs_enabled')}:{public_cfg.get('skill_based_free_jobs_enabled')}:{public_cfg.get('portal_timezone')}"
+        f"{public_cfg.get('early_applicant_threshold')}:{public_cfg.get('featured_jobs_enabled')}:{public_cfg.get('skill_based_free_jobs_enabled')}:{public_cfg.get('portal_timezone')}:{public_cfg.get('wallet_enabled')}:{public_cfg.get('wallet_p2p_enabled')}"
     )
     etag = f'W/"{hashlib.sha1(etag_seed.encode("utf-8")).hexdigest()[:16]}"'
     if request.headers.get("if-none-match") == etag:
@@ -283,6 +283,20 @@ async def verify_checkout_session(
     if session.get("payment_status") != "paid" or session.get("status") != "complete":
         raise HTTPException(status_code=402, detail="Payment has not been completed yet")
 
+    if metadata.get("unlock_type") == "wallet_topup":
+        from app.services.wallet_service import credit_wallet_topup
+
+        amt_cents = int(session.get("amount_total") or metadata.get("amount_cents") or 0)
+        if amt_cents < 100:
+            raise HTTPException(status_code=400, detail="Invalid top-up amount")
+        newly_credited, overview = credit_wallet_topup(user_id, session_id, amt_cents)
+        return {
+            "credited": True,
+            "newly_credited": newly_credited,
+            "unlock_type": "wallet_topup",
+            "overview": overview,
+        }
+
     u_type = metadata.get("unlock_type") if metadata.get("unlock_type") in ("candidate", "chat") else "job"
     mon_cfg = get_monetization_config()
     expected_cents = int(
@@ -349,7 +363,15 @@ async def stripe_webhook(request: Request):
             session_id = session.get("id") or ""
             metadata = session.get("metadata") or {}
             user_id = metadata.get("user_id") or ""
-            u_type = metadata.get("unlock_type") if metadata.get("unlock_type") in ("candidate", "chat") else "job"
+            raw_u_type = metadata.get("unlock_type")
+            if raw_u_type == "wallet_topup" and session_id and user_id:
+                from app.services.wallet_service import credit_wallet_topup
+
+                amt_cents = int(session.get("amount_total") or metadata.get("amount_cents") or 0)
+                if amt_cents >= 100:
+                    credit_wallet_topup(user_id, session_id, amt_cents)
+                return {"received": True}
+            u_type = raw_u_type if raw_u_type in ("candidate", "chat") else "job"
             amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)
             if session_id and user_id:
                 grant_paid_batch(user_id, session_id, amount_total, unlock_type=u_type)

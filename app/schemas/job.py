@@ -16,6 +16,10 @@ class JobBase(BaseModel):
     
     # Location & Work Mode
     location: str
+    business_address: Optional[str] = Field(default=None, max_length=250)
+    business_lat: Optional[float] = None
+    business_lon: Optional[float] = None
+    business_map_url: Optional[str] = None
     country: Optional[str] = "USA"
     city: Optional[str] = "New York"
     work_mode: str = "On-site"  # "Remote", "On-site", "Hybrid"
@@ -57,6 +61,10 @@ class JobUpdate(BaseModel):
     benefits: Optional[List[str]] = None
     skills: Optional[List[str]] = None
     location: Optional[str] = None
+    business_address: Optional[str] = Field(default=None, max_length=250)
+    business_lat: Optional[float] = None
+    business_lon: Optional[float] = None
+    business_map_url: Optional[str] = None
     city: Optional[str] = None
     work_mode: Optional[str] = None
     employment_type: Optional[str] = None

@@ -794,10 +794,34 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     auto_approve = bool(mon_cfg.get("auto_approve_jobs", True))
     
     new_job = req.model_dump(exclude={"confirm_unique"})
+    clean_biz_addr = re.sub(r"\s+", " ", str(new_job.get("business_address") or "")).strip() or None
+    biz_lat = new_job.get("business_lat")
+    biz_lon = new_job.get("business_lon")
+    biz_map_url = new_job.get("business_map_url")
+    if clean_biz_addr:
+        from app.services.nearby_business_service import build_business_map_url, geocode_street_address
+
+        if biz_lat is None or biz_lon is None:
+            city_hint = str(new_job.get("city") or "")
+            loc_str = str(new_job.get("location") or "")
+            state_hint = ""
+            m_st = re.search(r",\s*([A-Z]{2})\b", loc_str)
+            if m_st:
+                state_hint = m_st.group(1)
+            geo = await geocode_street_address(clean_biz_addr, city_hint, state_hint)
+            if geo:
+                biz_lat, biz_lon = geo
+        if not biz_map_url:
+            biz_map_url = build_business_map_url(clean_biz_addr, biz_lat, biz_lon)
+
     new_job.update({
         "title": clean_title,
         "company": clean_company,
         "description": clean_description,
+        "business_address": clean_biz_addr,
+        "business_lat": biz_lat,
+        "business_lon": biz_lon,
+        "business_map_url": biz_map_url,
         "id": job_id,
         "employer_id": user_id,
         "employer_name": user_data.get("name", user.get("name", "Employer")),
@@ -833,6 +857,27 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
+
+    if "business_address" in update_fields:
+        clean_biz_addr = re.sub(r"\s+", " ", str(update_fields.get("business_address") or "")).strip() or None
+        job["business_address"] = clean_biz_addr
+        if clean_biz_addr:
+            from app.services.nearby_business_service import build_business_map_url, geocode_street_address
+
+            city_hint = str(job.get("city") or "")
+            loc_str = str(job.get("location") or "")
+            m_st = re.search(r",\s*([A-Z]{2})\b", loc_str)
+            state_hint = m_st.group(1) if m_st else ""
+            geo = await geocode_street_address(clean_biz_addr, city_hint, state_hint)
+            if geo:
+                job["business_lat"], job["business_lon"] = geo
+            job["business_map_url"] = build_business_map_url(
+                clean_biz_addr, job.get("business_lat"), job.get("business_lon")
+            )
+        else:
+            job["business_lat"] = None
+            job["business_lon"] = None
+            job["business_map_url"] = None
 
     if update_fields.get("status") == "active":
         job["closure_reason"] = None

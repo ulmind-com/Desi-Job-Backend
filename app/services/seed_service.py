@@ -264,6 +264,18 @@ def _default_monetization_config() -> Dict[str, Any]:
     return {
         "portal_timezone": "America/New_York",
         "job_contact_free_visible": True,
+        "wallet_enabled": True,
+        "wallet_p2p_enabled": True,
+        "wallet_topup_enabled": True,
+        "wallet_pay_for_unlocks_enabled": True,
+        "wallet_min_transfer_usd": 1.0,
+        "wallet_max_transfer_usd": 500.0,
+        "wallet_daily_transfer_limit_usd": 1000.0,
+        "wallet_transfer_fee_pct": 0.0,
+        "wallet_min_topup_usd": 5.0,
+        "wallet_max_topup_usd": 500.0,
+        "wallet_preset_amounts_usd": [10, 25, 50, 100],
+        "wallet_welcome_bonus_usd": 0.0,
         "job_view_quota_enabled": True,
         "skill_based_free_jobs_enabled": True,
         "job_free_limit": settings.JOB_VIEW_BATCH_LIMIT,
@@ -353,6 +365,8 @@ class InMemoryStore:
         self.job_requests: List[Dict[str, Any]] = []
         self.conversations: Dict[str, Dict[str, Any]] = {}
         self.chat_messages: Dict[str, List[Dict[str, Any]]] = {}
+        self.wallets: Dict[str, Dict[str, Any]] = {}
+        self.wallet_transactions: List[Dict[str, Any]] = []
         self.initialized = False
         self._last_file_save_ts: float = 0.0
         self._core_dirty: bool = False
@@ -377,6 +391,8 @@ class InMemoryStore:
             "job_requests": self.job_requests,
             "conversations": self.conversations,
             "chat_messages": self.chat_messages,
+            "wallets": self.wallets,
+            "wallet_transactions": self.wallet_transactions,
         })
 
     def _compact_telemetry_collections(self) -> bool:
@@ -659,6 +675,8 @@ class InMemoryStore:
         self.job_requests = _deserialize_value(raw.get("job_requests", []))
         self.conversations = _deserialize_value(raw.get("conversations", {}))
         self.chat_messages = _deserialize_value(raw.get("chat_messages", {}))
+        self.wallets = _deserialize_value(raw.get("wallets", {}))
+        self.wallet_transactions = _deserialize_value(raw.get("wallet_transactions", []))
         self._startup_purged_orphans = self.purge_orphaned_chat_data()
         return True
 
@@ -754,6 +772,8 @@ class InMemoryStore:
         ]:
             self.applications.pop(aid, None)
             removed_apps += 1
+
+        self.wallets.pop(uid, None)
 
         now_iso = datetime.now(timezone.utc).isoformat()
         for sess in self.sessions.values():

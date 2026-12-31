@@ -241,6 +241,7 @@ async def discover_nearby_local_businesses(
         attach_openings_and_posters,
         fetch_nearby_osm_businesses,
         geocode_us_city_state,
+        get_mapped_opening_businesses,
     )
 
     response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
@@ -326,6 +327,15 @@ async def discover_nearby_local_businesses(
         state_code=resolved_loc.get("state_code") or "",
         category_filter=category or "all",
         max_results=max_results,
+        center_lat=coords[0] if coords else None,
+        center_lon=coords[1] if coords else None,
+    )
+
+    mapped_businesses = get_mapped_opening_businesses(
+        center_lat=coords[0] if coords else None,
+        center_lon=coords[1] if coords else None,
+        category_filter=category or "all",
+        max_results=max_results,
     )
 
     return {
@@ -337,6 +347,7 @@ async def discover_nearby_local_businesses(
         "items": matched_items,
         "total_found": len(raw_businesses),
         "local_openings": local_openings,
+        "mapped_businesses": mapped_businesses,
     }
 
 
@@ -406,6 +417,7 @@ async def discover_nearby_local_businesses(
         attach_openings_and_posters,
         fetch_nearby_osm_businesses,
         geocode_us_city_state,
+        get_mapped_opening_businesses,
     )
 
     response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
@@ -491,6 +503,15 @@ async def discover_nearby_local_businesses(
         state_code=resolved_loc.get("state_code") or "",
         category_filter=category or "all",
         max_results=max_results,
+        center_lat=coords[0] if coords else None,
+        center_lon=coords[1] if coords else None,
+    )
+
+    mapped_businesses = get_mapped_opening_businesses(
+        center_lat=coords[0] if coords else None,
+        center_lon=coords[1] if coords else None,
+        category_filter=category or "all",
+        max_results=max_results,
     )
 
     return {
@@ -502,4 +523,5 @@ async def discover_nearby_local_businesses(
         "items": matched_items,
         "total_found": len(raw_businesses),
         "local_openings": local_openings,
+        "mapped_businesses": mapped_businesses,
     }
