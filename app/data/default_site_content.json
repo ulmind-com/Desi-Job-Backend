@@ -1600,6 +1600,8 @@
     "duplicate_allow_override": true,
     "duplicate_ignore_inactive": true,
     "duplicate_error_message": "This job has already been posted.",
+    "live_duplicate_precheck_enabled": false,
+    "ai_duplicate_min_local_score": 0.62,
     "work_mode_options": [
       "On-site",
       "Remote",

@@ -508,7 +508,23 @@ async def analyze_duplicate_job(
     top_candidates = [item[4] for item in (filtered_scored or scored[:5])]
     top_score, top_title_sim, top_same_city, top_same_loc, top_job = scored[0]
 
-    # Ask Groq AI to evaluate semantic equivalence against the closest existing listings
+    ai_min_score = float(post_cfg.get("ai_duplicate_min_local_score", 0.62) or 0.62)
+    # Skip expensive external Groq LLM API call when local similarity proves no realistic match
+    if not filtered_scored or top_score < ai_min_score:
+        quick_res = {
+            "is_duplicate": False,
+            "exact_match": False,
+            "hard_block": False,
+            "allow_override": allow_override,
+            "confidence": int(round(min(99.0, max(0.0, top_score * 100.0)))),
+            "matched_job": None,
+            "reason": "Unique job posting (fast local check).",
+            "message": "Unique job posting.",
+        }
+        _DUP_CHECK_CACHE[cache_key] = (now_ts, len(active_existing), quick_res)
+        return quick_res
+
+    # Ask Groq AI to evaluate semantic equivalence only when local similarity is high
     groq_key = getattr(settings, "GROQ_API_KEY", "") or os.getenv("GROQ_API_KEY", "")
     if groq_key and top_candidates:
         try:
