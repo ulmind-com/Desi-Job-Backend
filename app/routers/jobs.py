@@ -137,6 +137,33 @@ async def list_jobs(
     skill_matched_count = 0
     scored_results = []
     has_text_query = bool(q and q.strip())
+
+    # Pre-resolve requested category by exact name, category_id, slug, or normalized slug
+    cat_match_names: set[str] = set()
+    cat_match_ids: set[str] = set()
+    cat_match_slugs: set[str] = set()
+    if category and category.strip() and category.strip().lower() != "all":
+        cq = category.strip().lower()
+        cq_norm = re.sub(r"[^a-z0-9]+", "-", cq).strip("-")
+        cat_match_names.add(cq)
+        cat_match_ids.add(cq)
+        if cq_norm:
+            cat_match_slugs.add(cq_norm)
+        for cid, cobj in store.categories.items():
+            cname_l = str(cobj.get("name") or "").strip().lower()
+            cslug_l = str(cobj.get("slug") or "").strip().lower()
+            cid_l = str(cid).strip().lower()
+            cslug_norm = re.sub(r"[^a-z0-9]+", "-", cslug_l or cname_l).strip("-")
+            cname_norm = re.sub(r"[^a-z0-9]+", "-", cname_l).strip("-")
+            if cq in (cid_l, cname_l, cslug_l) or (cq_norm and cq_norm in (cslug_norm, cname_norm)):
+                if cname_l:
+                    cat_match_names.add(cname_l)
+                if cid_l:
+                    cat_match_ids.add(cid_l)
+                if cslug_norm:
+                    cat_match_slugs.add(cslug_norm)
+                if cname_norm:
+                    cat_match_slugs.add(cname_norm)
     for job in store.jobs.values():
         # Only show active and approved jobs to public
         if job.get("status") != "active" or job.get("moderation_status") != "approved":
@@ -171,10 +198,15 @@ async def list_jobs(
             if rel_score <= 0:
                 continue
 
-        if category and category.lower() != "all":
-            job_cat = str(job.get("category") or "").lower()
-            job_cat_id = str(job.get("category_id") or "").lower()
-            if job_cat != category.lower() and job_cat_id != category.lower():
+        if cat_match_names or cat_match_ids or cat_match_slugs:
+            job_cat = str(job.get("category") or "").strip().lower()
+            job_cat_id = str(job.get("category_id") or "").strip().lower()
+            job_cat_norm = re.sub(r"[^a-z0-9]+", "-", job_cat).strip("-")
+            if (
+                job_cat not in cat_match_names
+                and job_cat_id not in cat_match_ids
+                and (not job_cat_norm or job_cat_norm not in cat_match_slugs)
+            ):
                 continue
 
         if country and country.lower() != "all":

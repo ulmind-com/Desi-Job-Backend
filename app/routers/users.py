@@ -1,6 +1,7 @@
 import re
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import quote
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from pydantic import BaseModel
 from app.schemas.user import UserUpdateRequest, UserDashboardStats
@@ -549,25 +550,27 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
     for j in store.jobs.values():
         if j.get("status", "active") == "active" and j.get("moderation_status", "approved") == "approved":
             if j.get("category"):
-                by_cat_name[j["category"]] += 1
+                by_cat_name[str(j["category"]).strip().lower()] += 1
             if j.get("category_id"):
-                by_cat_id[j["category_id"]] += 1
+                by_cat_id[str(j["category_id"]).strip().lower()] += 1
 
     default_photos = _default_photo_by_name()
     suggested_cats = []
     for cat_id, cat in store.categories.items():
-        cname = str(cat.get("name") or "")
+        if cat.get("is_active") is False:
+            continue
+        cname = str(cat.get("name") or "").strip()
         if not cname:
             continue
-        jobs_cnt = max(by_cat_name.get(cname, 0), by_cat_id.get(cat_id, 0))
-        photo_ref = cat.get("photo") or default_photos.get(cname.strip().lower(), "")
+        jobs_cnt = max(by_cat_name.get(cname.lower(), 0), by_cat_id.get(str(cat_id).lower(), 0))
+        photo_ref = cat.get("photo") or default_photos.get(cname.lower(), "")
         suggested_cats.append({
             "id": cat_id,
             "name": cname,
             "slug": cat.get("slug") or cat_id,
             "jobs_count": jobs_cnt,
             "image_url": slim_media_ref(photo_ref),
-            "href": f"/jobs?category={cat.get('slug') or cat_id}",
+            "href": f"/jobs?category={quote(cname)}",
         })
     suggested_cats.sort(key=lambda c: c["jobs_count"], reverse=True)
 
