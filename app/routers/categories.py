@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException, Depends, Query, Request, Response
 from app.schemas.category import CategoryCreate, CategoryUpdate
+from app.core.cache_gateway import gateway_cache
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.routers.content import DEFAULTS, _ensure_loaded, _merged, _persist, cache
@@ -25,6 +26,43 @@ def _default_photo_by_name() -> dict[str, str]:
             if isinstance(item, dict) and item.get("name") and item.get("photo"):
                 photos[str(item["name"]).strip().lower()] = str(item["photo"])
     return photos
+
+
+async def _sync_store_categories_to_cms() -> None:
+    """Keep public CMS `categories` synchronized with Admin Category CRUD mutations."""
+    await _ensure_loaded()
+    current_cats = _merged("categories")
+    default_photos = _default_photo_by_name()
+    active_cats = [
+        c for c in store.categories.values()
+        if c.get("is_active", True)
+    ]
+    active_cats.sort(key=lambda x: x.get("display_order", 0))
+
+    items_list = []
+    more_list = []
+    for idx, c in enumerate(active_cats):
+        name = str(c.get("name") or "").strip()
+        if not name:
+            continue
+        photo = str(c.get("photo") or "").strip() or default_photos.get(name.lower(), "")
+        entry = {
+            "name": name,
+            "slug": c.get("slug") or name.lower().replace(" ", "-"),
+            "icon": c.get("icon") or "Briefcase",
+            "photo": photo,
+            "count": int(c.get("jobs_count") or 0),
+        }
+        if idx < 8:
+            items_list.append(entry)
+        else:
+            more_list.append(entry)
+
+    current_cats["items"] = items_list
+    current_cats["more_items"] = more_list
+    cache.sections["categories"] = current_cats
+    await _persist("categories")
+    gateway_cache.invalidate_prefixes("/api/v1/categories", "/api/v1/content", "/api/v1/jobs")
 
 
 async def _sync_category_photo_to_cms(cat_name: str, photo_url: str) -> None:
@@ -104,6 +142,7 @@ async def create_category(req: CategoryCreate, admin: dict = Depends(require_adm
     store.save_state(bump_catalog=True)
     if req.photo is not None:
         await _sync_category_photo_to_cms(req.name, req.photo)
+    await _sync_store_categories_to_cms()
     return new_cat
 
 @router.patch("/{category_id}")
@@ -120,6 +159,7 @@ async def update_category(category_id: str, req: CategoryUpdate, admin: dict = D
     store.save_state(bump_catalog=True)
     if "photo" in data and data["photo"] is not None:
         await _sync_category_photo_to_cms(cat.get("name", ""), str(data["photo"]))
+    await _sync_store_categories_to_cms()
     return cat
 
 @router.delete("/{category_id}")
@@ -128,4 +168,5 @@ async def delete_category(category_id: str, admin: dict = Depends(require_admin)
         raise HTTPException(status_code=404, detail="Category not found")
     del store.categories[category_id]
     store.save_state(bump_catalog=True)
+    await _sync_store_categories_to_cms()
     return {"message": "Category deleted successfully"}

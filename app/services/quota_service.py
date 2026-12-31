@@ -487,6 +487,16 @@ def update_monetization_config(updates: Dict[str, Any], admin_email: str = "admi
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(immediate=True, scope="core")
+    try:
+        from app.core.cache_gateway import gateway_cache
+
+        gateway_cache.invalidate_prefixes(
+            "/api/v1/billing/monetization-config",
+            "/api/v1/content",
+            "/api/v1/jobs",
+        )
+    except Exception:
+        pass
     return get_monetization_config()
 
 

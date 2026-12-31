@@ -510,6 +510,7 @@ async def admin_update_security_policy(req: SecurityPolicyUpdateRequest, admin: 
         req.model_dump(exclude_none=True),
         admin_email=admin.get("email", "admin"),
     )
+    gateway_cache.invalidate_prefix("/api/v1/security/policy")
     return {"ok": True, "security_policy": policy}
 
 
@@ -650,10 +651,12 @@ async def admin_update_cookie_config(
     req: CookieConfigUpdate,
     admin: dict = Depends(require_admin),
 ):
-    return update_cookie_config(
+    updated = update_cookie_config(
         req.model_dump(exclude_unset=True),
         admin_email=admin.get("email", "admin"),
     )
+    gateway_cache.invalidate_prefix("/api/v1/analytics/cookie-config")
+    return updated
 
 
 @router.post("/security/unblock-ip")
@@ -1034,6 +1037,7 @@ async def moderate_job(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
 
     return {"message": f"Job moderation status updated to {status}", "job": job}
 
@@ -1058,12 +1062,43 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     now = datetime.now(timezone.utc)
 
+    import re as _re
     new_job = req.model_dump()
+    clean_biz_addr = _re.sub(r"\s+", " ", str(new_job.get("business_address") or "")).strip() or None
+    biz_lat = new_job.get("business_lat")
+    biz_lon = new_job.get("business_lon")
+    biz_map_url = new_job.get("business_map_url")
+    loc_str = str(new_job.get("location") or "").strip()
+    city_val = str(new_job.get("city") or "").strip()
+    state_val = str(new_job.get("state") or "").strip()
+    if loc_str and (not city_val or not state_val):
+        parts = [p.strip() for p in loc_str.split(",") if p.strip()]
+        if parts and not city_val:
+            city_val = parts[0]
+        if len(parts) >= 2 and not state_val:
+            cand_st = parts[1].replace("USA", "").strip()
+            if len(cand_st) == 2:
+                state_val = cand_st.upper()
+    if clean_biz_addr:
+        from app.services.nearby_business_service import build_business_map_url, geocode_street_address
+        if biz_lat is None or biz_lon is None:
+            geo = await geocode_street_address(clean_biz_addr, city_val, state_val)
+            if geo:
+                biz_lat, biz_lon = geo
+        if not biz_map_url:
+            biz_map_url = build_business_map_url(clean_biz_addr, biz_lat, biz_lon)
+
     new_job.update({
         "id": job_id,
         "employer_id": admin.get("sub"),
         "employer_name": req.company or "Desi Jobs Official",
         "posted_by_email": admin.get("email"),
+        "city": city_val or new_job.get("city") or "",
+        "state": state_val or new_job.get("state") or "",
+        "business_address": clean_biz_addr,
+        "business_lat": biz_lat,
+        "business_lon": biz_lon,
+        "business_map_url": biz_map_url,
         "status": "active",
         "moderation_status": "approved",
         "applications_count": 0,
@@ -1083,6 +1118,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
         "timestamp": now,
     })
     store.save_state(bump_catalog=True)
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
     return new_job
 
 
@@ -1096,10 +1132,41 @@ async def admin_update_job(
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
 
+    import re as _re
     update_fields = req.model_dump(exclude_unset=True)
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
+
+    if "location" in update_fields and update_fields.get("location"):
+        loc_parts = [p.strip() for p in str(update_fields["location"]).split(",") if p.strip()]
+        if loc_parts and "city" not in update_fields:
+            job["city"] = loc_parts[0]
+        if len(loc_parts) >= 2:
+            cand_st = loc_parts[1].replace("USA", "").strip()
+            if len(cand_st) == 2:
+                job["state"] = cand_st.upper()
+
+    if "business_address" in update_fields:
+        clean_biz_addr = _re.sub(r"\s+", " ", str(update_fields.get("business_address") or "")).strip() or None
+        job["business_address"] = clean_biz_addr
+        if clean_biz_addr:
+            from app.services.nearby_business_service import build_business_map_url, geocode_street_address
+            geo = await geocode_street_address(
+                clean_biz_addr,
+                str(job.get("city") or ""),
+                str(job.get("state") or ""),
+            )
+            if geo:
+                job["business_lat"], job["business_lon"] = geo
+            job["business_map_url"] = build_business_map_url(
+                clean_biz_addr, job.get("business_lat"), job.get("business_lon")
+            )
+        else:
+            job["business_lat"] = None
+            job["business_lon"] = None
+            job["business_map_url"] = None
+
     if update_fields.get("status") == "active":
         job["closure_reason"] = None
         job["closed_at"] = None
@@ -1118,6 +1185,7 @@ async def admin_update_job(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
     j_copy = job.copy()
     j_copy["posted_by"] = _resolve_job_poster(job)
     return {"message": "Job updated", "job": j_copy}
@@ -1141,6 +1209,7 @@ async def admin_delete_job(job_id: str, admin: dict = Depends(require_admin)):
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
     return {"message": "Job deleted successfully"}
 
 
@@ -2069,6 +2138,7 @@ async def admin_assign_hiring_manager(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
+    gateway_cache.invalidate_prefixes("/api/v1/jobs")
     j_copy = job.copy()
     j_copy["posted_by"] = _resolve_job_poster(job)
     return {"ok": True, "job": j_copy}
@@ -2190,6 +2260,7 @@ async def admin_feature_job(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
+    gateway_cache.invalidate_prefixes("/api/v1/jobs")
     return {"ok": True, "job_id": job_id, "is_featured": bool(job.get("is_featured")), "is_urgent": bool(job.get("is_urgent"))}
 
 
@@ -2219,6 +2290,7 @@ async def admin_sweep_expired_jobs(admin: dict = Depends(require_admin)):
             "timestamp": now,
         })
         store.save_state(bump_catalog=True)
+        gateway_cache.invalidate_prefixes("/api/v1/jobs")
     return {"ok": True, "archived_count": archived, "expiry_days": days}
 
 

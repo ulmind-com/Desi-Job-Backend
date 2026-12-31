@@ -1600,6 +1600,41 @@
     "duplicate_allow_override": true,
     "duplicate_ignore_inactive": true,
     "duplicate_error_message": "This job has already been posted.",
+    "work_mode_options": [
+      "On-site",
+      "Remote",
+      "Hybrid"
+    ],
+    "employment_type_options": [
+      "Full-time",
+      "Part-time",
+      "Contract",
+      "Daily Wage"
+    ],
+    "salary_period_options": [
+      "Month",
+      "Hour",
+      "Week",
+      "Year",
+      "Day"
+    ],
+    "currency_options": [
+      "$",
+      "₹",
+      "£",
+      "€"
+    ],
+    "default_work_mode": "On-site",
+    "default_employment_type": "Full-time",
+    "default_state": "NY",
+    "default_city": "New York City",
+    "default_country": "USA",
+    "default_currency": "$",
+    "default_salary_period": "Month",
+    "default_min_salary": "3000",
+    "default_max_salary": "5000",
+    "default_openings": "1",
+    "business_address_placeholder": "e.g., 617 N. Market St., Felicity, OH 45120",
     "blocked_placeholder_words": [
       "aa",
       "aaa",
