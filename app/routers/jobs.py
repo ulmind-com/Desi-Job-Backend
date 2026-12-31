@@ -794,6 +794,12 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     auto_approve = bool(mon_cfg.get("auto_approve_jobs", True))
     
     new_job = req.model_dump(exclude={"confirm_unique"})
+    if not new_job.get("category_id") and new_job.get("category"):
+        cat_needle = str(new_job["category"]).strip().lower()
+        for cid, cobj in store.categories.items():
+            if str(cobj.get("name") or "").strip().lower() == cat_needle or str(cobj.get("slug") or "").strip().lower() == cat_needle:
+                new_job["category_id"] = cid
+                break
     clean_biz_addr = re.sub(r"\s+", " ", str(new_job.get("business_address") or "")).strip() or None
     biz_lat = new_job.get("business_lat")
     biz_lon = new_job.get("business_lon")
@@ -835,6 +841,11 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     
     store.jobs[job_id] = new_job
     store.save_state(bump_catalog=True)
+    from app.core.cache_gateway import gateway_cache
+    from app.routers.categories import sync_store_categories_to_cms
+
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
+    await sync_store_categories_to_cms()
     return new_job
 
 @router.patch("/{job_id}")
@@ -857,6 +868,13 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
+
+    if "category" in update_fields and update_fields["category"]:
+        cat_needle = str(update_fields["category"]).strip().lower()
+        for cid, cobj in store.categories.items():
+            if str(cobj.get("name") or "").strip().lower() == cat_needle or str(cobj.get("slug") or "").strip().lower() == cat_needle:
+                job["category_id"] = cid
+                break
 
     if "business_address" in update_fields:
         clean_biz_addr = re.sub(r"\s+", " ", str(update_fields.get("business_address") or "")).strip() or None
@@ -895,6 +913,11 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
         "timestamp": now,
     })
     store.save_state(bump_catalog=True)
+    from app.core.cache_gateway import gateway_cache
+    from app.routers.categories import sync_store_categories_to_cms
+
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
+    await sync_store_categories_to_cms()
     return job
 
 
@@ -943,6 +966,11 @@ async def expire_or_reopen_job(
         "timestamp": now,
     })
     store.save_state(bump_catalog=True)
+    from app.core.cache_gateway import gateway_cache
+    from app.routers.categories import sync_store_categories_to_cms
+
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
+    await sync_store_categories_to_cms()
     return {"message": detail_msg, "job": job}
 
 
@@ -1027,4 +1055,9 @@ async def delete_job(job_id: str, user: dict = Depends(require_auth)):
 
     del store.jobs[job_id]
     store.save_state(bump_catalog=True)
+    from app.core.cache_gateway import gateway_cache
+    from app.routers.categories import sync_store_categories_to_cms
+
+    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
+    await sync_store_categories_to_cms()
     return {"message": "Job deleted successfully"}

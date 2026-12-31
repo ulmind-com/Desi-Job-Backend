@@ -23,57 +23,57 @@ _PUBLIC_CACHE_POLICIES: Tuple[Tuple[str, CachePolicy], ...] = (
     (
         "/api/v1/jobs/seo-index",
         CachePolicy(
-            ttl_seconds=120,
-            cache_control="public, max-age=600, s-maxage=3600, stale-while-revalidate=7200",
+            ttl_seconds=60,
+            cache_control="public, max-age=0, s-maxage=60, stale-while-revalidate=300",
         ),
     ),
     (
         "/api/v1/jobs/filters",
         CachePolicy(
-            ttl_seconds=120,
-            cache_control="public, max-age=300, s-maxage=1800, stale-while-revalidate=3600",
+            ttl_seconds=30,
+            cache_control="public, max-age=0, s-maxage=20, stale-while-revalidate=60",
         ),
     ),
     (
         "/api/v1/jobs",
         CachePolicy(
-            ttl_seconds=45,
-            cache_control="public, max-age=180, s-maxage=900, stale-while-revalidate=3600",
+            ttl_seconds=20,
+            cache_control="public, max-age=0, s-maxage=15, stale-while-revalidate=45",
         ),
     ),
     (
         "/api/v1/categories",
         CachePolicy(
-            ttl_seconds=120,
-            cache_control="public, max-age=300, s-maxage=600, stale-while-revalidate=1800",
+            ttl_seconds=20,
+            cache_control="public, max-age=0, s-maxage=15, stale-while-revalidate=45",
         ),
     ),
     (
         "/api/v1/content",
         CachePolicy(
-            ttl_seconds=120,
-            cache_control="public, max-age=300, s-maxage=600, stale-while-revalidate=1800",
+            ttl_seconds=20,
+            cache_control="public, max-age=0, s-maxage=15, stale-while-revalidate=45",
         ),
     ),
     (
         "/api/v1/analytics/cookie-config",
         CachePolicy(
-            ttl_seconds=120,
-            cache_control="public, max-age=300, s-maxage=600, stale-while-revalidate=1800",
+            ttl_seconds=30,
+            cache_control="public, max-age=0, s-maxage=20, stale-while-revalidate=60",
         ),
     ),
     (
         "/api/v1/billing/monetization-config",
         CachePolicy(
-            ttl_seconds=60,
-            cache_control="public, max-age=300, s-maxage=900, stale-while-revalidate=3600",
+            ttl_seconds=20,
+            cache_control="public, max-age=0, s-maxage=15, stale-while-revalidate=45",
         ),
     ),
     (
         "/api/v1/security/policy",
         CachePolicy(
-            ttl_seconds=45,
-            cache_control="public, max-age=120, s-maxage=300, stale-while-revalidate=900",
+            ttl_seconds=20,
+            cache_control="public, max-age=0, s-maxage=15, stale-while-revalidate=45",
         ),
     ),
 )
