@@ -1,7 +1,7 @@
 import re
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import quote
+from urllib.parse import urlencode
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from pydantic import BaseModel
 from app.schemas.user import UserUpdateRequest, UserDashboardStats
@@ -423,8 +423,7 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
 
 def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
     """Shared helper for dynamic analytics, featured items, and suggested categories (zero hardcoding)."""
-    from collections import Counter
-    from app.routers.categories import _default_photo_by_name
+    from app.routers.categories import _default_photo_by_name, category_job_counts
 
     user_id = str(target_user.get("id") or "")
     role = str(target_user.get("role") or "job_seeker")
@@ -545,15 +544,7 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
                 "href": "/dashboard?tab=resumes" if is_owner else f"/profile/{user_id}",
             })
 
-    by_cat_name: Counter = Counter()
-    by_cat_id: Counter = Counter()
-    for j in store.jobs.values():
-        if j.get("status", "active") == "active" and j.get("moderation_status", "approved") == "approved":
-            if j.get("category"):
-                by_cat_name[str(j["category"]).strip().lower()] += 1
-            if j.get("category_id"):
-                by_cat_id[str(j["category_id"]).strip().lower()] += 1
-
+    counts = category_job_counts()
     default_photos = _default_photo_by_name()
     suggested_cats = []
     for cat_id, cat in store.categories.items():
@@ -562,7 +553,9 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
         cname = str(cat.get("name") or "").strip()
         if not cname:
             continue
-        jobs_cnt = max(by_cat_name.get(cname.lower(), 0), by_cat_id.get(str(cat_id).lower(), 0))
+        jobs_cnt = counts.get(cat_id, 0)
+        if not jobs_cnt:
+            continue
         photo_ref = cat.get("photo") or default_photos.get(cname.lower(), "")
         suggested_cats.append({
             "id": cat_id,
@@ -570,7 +563,7 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
             "slug": cat.get("slug") or cat_id,
             "jobs_count": jobs_cnt,
             "image_url": slim_media_ref(photo_ref),
-            "href": f"/jobs?category={quote(cname)}",
+            "href": "/jobs?" + urlencode({"category": cat_id}),
         })
     suggested_cats.sort(key=lambda c: c["jobs_count"], reverse=True)
 

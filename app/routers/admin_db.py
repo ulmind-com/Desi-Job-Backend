@@ -2,14 +2,17 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlsplit, urlunsplit
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.core.cache_gateway import gateway_cache
 from app.core.config import settings
 from app.core.database import db_manager
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
-from app.routers.categories import sync_store_categories_to_cms
+from app.routers.categories import (
+    bind_job_category, category_job_counts, delete_category, sync_store_categories_to_cms, update_category,
+)
+from app.schemas.category import CategoryUpdate
 from app.routers.content import cache as cms_cache, _ensure_loaded, _persist
 from app.services.seed_service import store
 
@@ -80,10 +83,14 @@ def _read_collection_records(name: str) -> List[Dict[str, Any]]:
         bucket = getattr(store, name, {}) or {}
         if isinstance(bucket, dict):
             rows = []
+            counts = category_job_counts() if name == "categories" else {}
             for k, v in bucket.items():
                 if isinstance(v, dict):
                     row = dict(v)
                     row.setdefault("id", str(k))
+                    if name == "categories":
+                        row["id"] = str(k)
+                        row["jobs_count"] = counts.get(k, 0)
                     rows.append(_sanitize_doc(row))
                 else:
                     rows.append({"id": str(k), "value": _sanitize_doc(v)})
@@ -198,12 +205,15 @@ async def sync_db_to_cms_and_clear_cache(admin: dict = Depends(require_admin)):
 async def list_db_collection_records(
     collection_name: str,
     q: Optional[str] = Query(None),
+    record_id: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
     limit: int = Query(25, ge=1, le=100),
     admin: dict = Depends(require_admin),
 ):
     await _ensure_loaded()
     records = _read_collection_records(collection_name)
+    if record_id:
+        records = [r for r in records if str(r.get("id")) == record_id]
     if q and q.strip():
         needle = q.strip().lower()
         records = [r for r in records if needle in str(r).lower()]
@@ -230,15 +240,27 @@ async def patch_db_collection_record(
     for forbidden in REDACT_KEYS:
         updates.pop(forbidden, None)
 
-    if collection_name in ("categories", "jobs", "users", "applications", "resumes", "wallets", "blocked_ips"):
+    if collection_name == "categories":
+        if "id" in updates and updates["id"] != item_id:
+            raise HTTPException(status_code=422, detail="Category ID cannot be changed.")
+        try:
+            patch = CategoryUpdate.model_validate(updates)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail="Invalid category fields.") from exc
+        item = await update_category(item_id, patch, admin)
+        return {"ok": True, "item": _sanitize_doc(item)}
+
+    if collection_name in ("jobs", "users", "applications", "resumes", "wallets", "blocked_ips"):
         bucket = getattr(store, collection_name, {})
         if item_id not in bucket or not isinstance(bucket[item_id], dict):
             raise HTTPException(status_code=404, detail="Record not found")
+        if collection_name == "jobs":
+            bind_job_category(updates)
         bucket[item_id].update(updates)
-        if "updated_at" in bucket[item_id] or collection_name in ("categories", "jobs"):
+        if "updated_at" in bucket[item_id] or collection_name == "jobs":
             bucket[item_id]["updated_at"] = datetime.now(timezone.utc)
         store.save_state(bump_catalog=True)
-        if collection_name == "categories":
+        if collection_name == "jobs":
             await sync_store_categories_to_cms()
         gateway_cache.invalidate_prefixes("/api/v1")
         return {"ok": True, "item": _sanitize_doc(bucket[item_id])}
@@ -275,6 +297,9 @@ async def delete_db_collection_record(
     if collection_name not in ("categories", "jobs", "applications", "resumes", "blocked_ips", "job_requests"):
         raise HTTPException(status_code=400, detail=f"Delete not supported for {collection_name}")
 
+    if collection_name == "categories":
+        await delete_category(item_id, admin)
+        return {"ok": True, "deleted_id": item_id}
     if collection_name == "job_requests":
         idx = next((i for i, r in enumerate(store.job_requests) if str(r.get("id") or i) == item_id), None)
         if idx is None:
@@ -287,7 +312,7 @@ async def delete_db_collection_record(
         del bucket[item_id]
 
     store.save_state(bump_catalog=True)
-    if collection_name == "categories":
+    if collection_name == "jobs":
         await sync_store_categories_to_cms()
     gateway_cache.invalidate_prefixes("/api/v1")
     return {"ok": True, "deleted_id": item_id}

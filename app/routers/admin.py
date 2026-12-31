@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr
 from app.core.cache_gateway import gateway_cache, rate_limiter
+from app.routers.categories import bind_job_category, sync_store_categories_to_cms
 from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
@@ -1037,7 +1038,7 @@ async def moderate_job(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
-    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
+    await sync_store_categories_to_cms()
 
     return {"message": f"Job moderation status updated to {status}", "job": job}
 
@@ -1064,6 +1065,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
 
     import re as _re
     new_job = req.model_dump()
+    bind_job_category(new_job)
     clean_biz_addr = _re.sub(r"\s+", " ", str(new_job.get("business_address") or "")).strip() or None
     biz_lat = new_job.get("business_lat")
     biz_lon = new_job.get("business_lon")
@@ -1118,7 +1120,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
         "timestamp": now,
     })
     store.save_state(bump_catalog=True)
-    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
+    await sync_store_categories_to_cms()
     return new_job
 
 
@@ -1133,7 +1135,8 @@ async def admin_update_job(
         raise HTTPException(status_code=404, detail="Job not found")
 
     import re as _re
-    update_fields = req.model_dump(exclude_unset=True)
+    update_fields = req.model_dump(exclude_unset=True, exclude_none=True)
+    bind_job_category(update_fields)
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
@@ -1185,7 +1188,7 @@ async def admin_update_job(
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
-    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
+    await sync_store_categories_to_cms()
     j_copy = job.copy()
     j_copy["posted_by"] = _resolve_job_poster(job)
     return {"message": "Job updated", "job": j_copy}
@@ -1209,7 +1212,7 @@ async def admin_delete_job(job_id: str, admin: dict = Depends(require_admin)):
         "timestamp": datetime.now(timezone.utc),
     })
     store.save_state(bump_catalog=True)
-    gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
+    await sync_store_categories_to_cms()
     return {"message": "Job deleted successfully"}
 
 
@@ -2290,7 +2293,7 @@ async def admin_sweep_expired_jobs(admin: dict = Depends(require_admin)):
             "timestamp": now,
         })
         store.save_state(bump_catalog=True)
-        gateway_cache.invalidate_prefixes("/api/v1/jobs")
+        await sync_store_categories_to_cms()
     return {"ok": True, "archived_count": archived, "expiry_days": days}
 
 

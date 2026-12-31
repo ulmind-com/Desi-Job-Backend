@@ -27,9 +27,10 @@ from app.services.semantic_search import (
 )
 from app.services.quota_service import access_job_for_user, get_monetization_config, mask_email, mask_phone
 from app.services.email_service import trigger_email_background, _simple_html
+from app.routers.categories import bind_job_category, job_category_id, public_jobs, resolve_category, sync_store_categories_to_cms
 from app.routers.locations import resolve_us_state
 from app.routers.content import get_cms_section
-from app.core.timezone_utils import format_portal_datetime
+from app.core.timezone_utils import format_portal_datetime, parse_dt_utc
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
 
@@ -120,7 +121,6 @@ async def list_jobs(
     resolved_state = resolve_us_state(state) if (state and state.lower() != "all") else None
     expanded_query = await expand_query(q) if (q and q.strip()) else None
     early_threshold = max(1, int(mon_cfg.get("early_applicant_threshold") or 10))
-    expiry_days = max(0, int(mon_cfg.get("default_job_expiry_days") or 0))
     featured_enabled = bool(mon_cfg.get("featured_jobs_enabled", True))
     now_utc = datetime.now(timezone.utc)
 
@@ -138,52 +138,12 @@ async def list_jobs(
     scored_results = []
     has_text_query = bool(q and q.strip())
 
-    # Pre-resolve requested category by exact name, category_id, slug, or normalized slug
-    cat_match_names: set[str] = set()
-    cat_match_ids: set[str] = set()
-    cat_match_slugs: set[str] = set()
-    if category and category.strip() and category.strip().lower() != "all":
-        cq = category.strip().lower()
-        cq_norm = re.sub(r"[^a-z0-9]+", "-", cq).strip("-")
-        cat_match_names.add(cq)
-        cat_match_ids.add(cq)
-        if cq_norm:
-            cat_match_slugs.add(cq_norm)
-        for cid, cobj in store.categories.items():
-            cname_l = str(cobj.get("name") or "").strip().lower()
-            cslug_l = str(cobj.get("slug") or "").strip().lower()
-            cid_l = str(cid).strip().lower()
-            cslug_norm = re.sub(r"[^a-z0-9]+", "-", cslug_l or cname_l).strip("-")
-            cname_norm = re.sub(r"[^a-z0-9]+", "-", cname_l).strip("-")
-            if cq in (cid_l, cname_l, cslug_l) or (cq_norm and cq_norm in (cslug_norm, cname_norm)):
-                if cname_l:
-                    cat_match_names.add(cname_l)
-                if cid_l:
-                    cat_match_ids.add(cid_l)
-                if cslug_norm:
-                    cat_match_slugs.add(cslug_norm)
-                if cname_norm:
-                    cat_match_slugs.add(cname_norm)
-    for job in store.jobs.values():
-        # Only show active and approved jobs to public
-        if job.get("status") != "active" or job.get("moderation_status") != "approved":
-            continue
-
-        created_dt = None
-        created_raw = job.get("created_at")
-        if isinstance(created_raw, datetime):
-            created_dt = created_raw if created_raw.tzinfo else created_raw.replace(tzinfo=timezone.utc)
-        elif isinstance(created_raw, str) and created_raw:
-            try:
-                parsed_dt = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                created_dt = parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=timezone.utc)
-            except ValueError:
-                created_dt = None
-
-        if expiry_days > 0 and not job.get("is_featured") and created_dt is not None:
-            if (now_utc - created_dt) > timedelta(days=expiry_days):
-                continue
-
+    selected = (category or "").strip()
+    if selected.lower() == "all":
+        selected = ""
+    selected_id = resolve_category(selected)
+    for job in public_jobs():
+        created_dt = parse_dt_utc(job.get("created_at"))
         if cutoff_dt is not None:
             if created_dt is None or created_dt < cutoff_dt:
                 continue
@@ -198,15 +158,12 @@ async def list_jobs(
             if rel_score <= 0:
                 continue
 
-        if cat_match_names or cat_match_ids or cat_match_slugs:
-            job_cat = str(job.get("category") or "").strip().lower()
-            job_cat_id = str(job.get("category_id") or "").strip().lower()
-            job_cat_norm = re.sub(r"[^a-z0-9]+", "-", job_cat).strip("-")
-            if (
-                job_cat not in cat_match_names
-                and job_cat_id not in cat_match_ids
-                and (not job_cat_norm or job_cat_norm not in cat_match_slugs)
-            ):
+        if selected:
+            job_name = str(job.get("category") or "").strip()
+            if selected_id:
+                if job_category_id(job) != selected_id:
+                    continue
+            elif job_name.casefold() != selected.casefold():
                 continue
 
         if country and country.lower() != "all":
@@ -278,7 +235,7 @@ async def list_jobs(
                 1 if (featured_enabled and item[2].get("is_featured")) else 0,
                 item[1],
                 item[0],
-                item[2].get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+                parse_dt_utc(item[2].get("created_at")) or datetime.min.replace(tzinfo=timezone.utc),
             )
         ),
         reverse=True,
@@ -332,9 +289,7 @@ async def get_jobs_filter_options(request: Request, response: Response):
     skill_counts: dict[str, int] = {}
     skill_labels: dict[str, str] = {}
 
-    for job in store.jobs.values():
-        if job.get("status") != "active" or job.get("moderation_status") != "approved":
-            continue
+    for job in public_jobs():
         if job.get("work_mode"):
             work_modes.add(str(job["work_mode"]))
         if job.get("employment_type"):
@@ -344,6 +299,9 @@ async def get_jobs_filter_options(request: Request, response: Response):
         if job.get("salary_period"):
             salary_periods.add(str(job["salary_period"]))
         cat = str(job.get("category") or "").strip()
+        category_record = store.categories.get(job_category_id(job))
+        if category_record:
+            cat = category_record["name"] if category_record.get("is_active", True) else ""
         if cat:
             categories[cat] = categories.get(cat, 0) + 1
         for raw_sk in job.get("skills") or []:
@@ -398,12 +356,9 @@ async def list_jobs_seo_index(
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
 
-    active = [
-        j for j in store.jobs.values()
-        if j.get("status") == "active" and j.get("moderation_status") == "approved"
-    ]
+    active = list(public_jobs())
     active.sort(
-        key=lambda j: j.get("created_at") or datetime.min.replace(tzinfo=timezone.utc),
+        key=lambda j: parse_dt_utc(j.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc),
         reverse=True,
     )
 
@@ -826,12 +781,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     auto_approve = bool(mon_cfg.get("auto_approve_jobs", True))
     
     new_job = req.model_dump(exclude={"confirm_unique"})
-    if not new_job.get("category_id") and new_job.get("category"):
-        cat_needle = str(new_job["category"]).strip().lower()
-        for cid, cobj in store.categories.items():
-            if str(cobj.get("name") or "").strip().lower() == cat_needle or str(cobj.get("slug") or "").strip().lower() == cat_needle:
-                new_job["category_id"] = cid
-                break
+    bind_job_category(new_job)
     clean_biz_addr = re.sub(r"\s+", " ", str(new_job.get("business_address") or "")).strip() or None
     biz_lat = new_job.get("business_lat")
     biz_lon = new_job.get("business_lon")
@@ -874,7 +824,6 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     store.jobs[job_id] = new_job
     store.save_state(bump_catalog=True)
     from app.core.cache_gateway import gateway_cache
-    from app.routers.categories import sync_store_categories_to_cms
 
     gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
     await sync_store_categories_to_cms()
@@ -893,20 +842,14 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
     if job.get("employer_id") != user_id and not is_admin:
         raise HTTPException(status_code=403, detail="You do not have permission to modify this job")
 
-    update_fields = req.model_dump(exclude_unset=True)
+    update_fields = req.model_dump(exclude_unset=True, exclude_none=True)
+    bind_job_category(update_fields)
     if not is_admin:
         update_fields.pop("moderation_status", None)
 
     for k, v in update_fields.items():
         if v is not None:
             job[k] = v
-
-    if "category" in update_fields and update_fields["category"]:
-        cat_needle = str(update_fields["category"]).strip().lower()
-        for cid, cobj in store.categories.items():
-            if str(cobj.get("name") or "").strip().lower() == cat_needle or str(cobj.get("slug") or "").strip().lower() == cat_needle:
-                job["category_id"] = cid
-                break
 
     if "business_address" in update_fields:
         clean_biz_addr = re.sub(r"\s+", " ", str(update_fields.get("business_address") or "")).strip() or None
@@ -946,7 +889,6 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
     })
     store.save_state(bump_catalog=True)
     from app.core.cache_gateway import gateway_cache
-    from app.routers.categories import sync_store_categories_to_cms
 
     gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
     await sync_store_categories_to_cms()
@@ -999,7 +941,6 @@ async def expire_or_reopen_job(
     })
     store.save_state(bump_catalog=True)
     from app.core.cache_gateway import gateway_cache
-    from app.routers.categories import sync_store_categories_to_cms
 
     gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
     await sync_store_categories_to_cms()
@@ -1088,7 +1029,6 @@ async def delete_job(job_id: str, user: dict = Depends(require_auth)):
     del store.jobs[job_id]
     store.save_state(bump_catalog=True)
     from app.core.cache_gateway import gateway_cache
-    from app.routers.categories import sync_store_categories_to_cms
 
     gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
     await sync_store_categories_to_cms()

@@ -4,7 +4,7 @@ from datetime import datetime
 
 class CategoryBase(BaseModel):
     name: str
-    slug: str
+    slug: str = ""
     icon: Optional[str] = "Briefcase"
     photo: Optional[str] = None
     description: Optional[str] = None
