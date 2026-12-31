@@ -1,4 +1,5 @@
 import hashlib
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -28,16 +29,44 @@ def _default_photo_by_name() -> dict[str, str]:
     return photos
 
 
-async def _sync_store_categories_to_cms() -> None:
-    """Keep public CMS `categories` synchronized with Admin Category CRUD mutations."""
+def _normalize_slug(raw: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9]+", "-", (raw or "").strip().lower()).strip("-")
+    return cleaned or "category"
+
+
+def _compute_category_job_counts() -> tuple[dict[str, int], dict[str, int]]:
+    by_name_lower: dict[str, int] = defaultdict(int)
+    by_id: dict[str, int] = defaultdict(int)
+    for j in store.jobs.values():
+        if j.get("status") != "active":
+            continue
+        c_name = str(j.get("category") or "").strip().lower()
+        if c_name:
+            by_name_lower[c_name] += 1
+        c_id = str(j.get("category_id") or "").strip()
+        if c_id:
+            by_id[c_id] += 1
+    return by_name_lower, by_id
+
+
+async def sync_store_categories_to_cms() -> dict[str, int]:
+    """Keep public CMS `categories` synchronized with Admin Category CRUD & startup DB state."""
     await _ensure_loaded()
     current_cats = _merged("categories")
     default_photos = _default_photo_by_name()
+    by_name_lower, by_id = _compute_category_job_counts()
+
+    existing_meta: dict[str, dict] = {}
+    for g in ("items", "more_items"):
+        for item in current_cats.get(g) or []:
+            if isinstance(item, dict) and item.get("name"):
+                existing_meta[str(item["name"]).strip().lower()] = item
+
     active_cats = [
         c for c in store.categories.values()
         if c.get("is_active", True)
     ]
-    active_cats.sort(key=lambda x: x.get("display_order", 0))
+    active_cats.sort(key=lambda x: (int(x.get("display_order") or 0), str(x.get("name") or "")))
 
     items_list = []
     more_list = []
@@ -45,15 +74,25 @@ async def _sync_store_categories_to_cms() -> None:
         name = str(c.get("name") or "").strip()
         if not name:
             continue
-        photo = str(c.get("photo") or "").strip() or default_photos.get(name.lower(), "")
+        nl = name.lower()
+        prev = existing_meta.get(nl, {})
+        cid = str(c.get("id") or "")
+        live_count = max(by_name_lower.get(nl, 0), by_id.get(cid, 0), int(c.get("jobs_count") or 0))
+        providers_count = max(live_count, int(prev.get("providers") or 0))
+        photo = (
+            str(c.get("photo") or "").strip()
+            or str(prev.get("photo") or "").strip()
+            or default_photos.get(nl, "")
+        )
         entry = {
             "name": name,
-            "slug": c.get("slug") or name.lower().replace(" ", "-"),
-            "icon": c.get("icon") or "Briefcase",
+            "slug": _normalize_slug(str(c.get("slug") or name)),
+            "icon": c.get("icon") or prev.get("icon") or "Briefcase",
             "photo": photo,
-            "count": int(c.get("jobs_count") or 0),
+            "providers": providers_count,
+            "count": live_count,
         }
-        if idx < 8:
+        if idx < 10:
             items_list.append(entry)
         else:
             more_list.append(entry)
@@ -63,6 +102,15 @@ async def _sync_store_categories_to_cms() -> None:
     cache.sections["categories"] = current_cats
     await _persist("categories")
     gateway_cache.invalidate_prefixes("/api/v1/categories", "/api/v1/content", "/api/v1/jobs")
+    return {
+        "total_synced": len(items_list) + len(more_list),
+        "items": len(items_list),
+        "more_items": len(more_list),
+    }
+
+
+async def _sync_store_categories_to_cms() -> None:
+    await sync_store_categories_to_cms()
 
 
 async def _sync_category_photo_to_cms(cat_name: str, photo_url: str) -> None:
@@ -96,22 +144,16 @@ async def list_categories(
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
 
-    by_cat_name = defaultdict(int)
-    by_cat_id = defaultdict(int)
-    for j in store.jobs.values():
-        if j.get("status") == "active":
-            if j.get("category"):
-                by_cat_name[j["category"]] += 1
-            if j.get("category_id"):
-                by_cat_id[j["category_id"]] += 1
+    by_cat_name, by_cat_id = _compute_category_job_counts()
 
     default_photos = _default_photo_by_name()
     cats = []
     for cat_id, cat in store.categories.items():
         c_copy = cat.copy()
+        name_lower = str(cat.get("name") or "").strip().lower()
         if "photo" not in c_copy or not c_copy.get("photo"):
-            c_copy["photo"] = default_photos.get(str(cat.get("name") or "").strip().lower(), "")
-        c_copy["jobs_count"] = max(by_cat_name.get(cat["name"], 0), by_cat_id.get(cat_id, 0))
+            c_copy["photo"] = default_photos.get(name_lower, "")
+        c_copy["jobs_count"] = max(by_cat_name.get(name_lower, 0), by_cat_id.get(cat_id, 0))
         cats.append(c_copy)
 
     cats.sort(key=lambda x: x.get("display_order", 0))
@@ -120,15 +162,16 @@ async def list_categories(
 
 @router.post("")
 async def create_category(req: CategoryCreate, admin: dict = Depends(require_admin)):
-    cat_id = f"cat_{req.slug}"
+    clean_slug = _normalize_slug(req.slug or req.name)
+    cat_id = f"cat_{clean_slug}"
     if cat_id in store.categories:
         raise HTTPException(status_code=400, detail="Category with this slug already exists")
         
     now = datetime.now(timezone.utc)
     new_cat = {
         "id": cat_id,
-        "name": req.name,
-        "slug": req.slug,
+        "name": req.name.strip(),
+        "slug": clean_slug,
         "icon": req.icon or "Briefcase",
         "photo": req.photo or "",
         "description": req.description,
@@ -142,7 +185,7 @@ async def create_category(req: CategoryCreate, admin: dict = Depends(require_adm
     store.save_state(bump_catalog=True)
     if req.photo is not None:
         await _sync_category_photo_to_cms(req.name, req.photo)
-    await _sync_store_categories_to_cms()
+    await sync_store_categories_to_cms()
     return new_cat
 
 @router.patch("/{category_id}")
@@ -150,16 +193,27 @@ async def update_category(category_id: str, req: CategoryUpdate, admin: dict = D
     cat = store.categories.get(category_id)
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found")
-        
+
+    old_name = str(cat.get("name") or "").strip()
     data = req.model_dump(exclude_unset=True)
+    if "slug" in data and data["slug"]:
+        data["slug"] = _normalize_slug(str(data["slug"]))
     for k, v in data.items():
         if v is not None:
-            cat[k] = v
+            cat[k] = v.strip() if isinstance(v, str) and k == "name" else v
+    new_name = str(cat.get("name") or "").strip()
+    if new_name and old_name and new_name != old_name:
+        old_lower = old_name.lower()
+        for j in store.jobs.values():
+            j_cat = str(j.get("category") or "").strip().lower()
+            if j.get("category_id") == category_id or j_cat == old_lower:
+                j["category"] = new_name
+                j["category_id"] = category_id
     cat["updated_at"] = datetime.now(timezone.utc)
     store.save_state(bump_catalog=True)
     if "photo" in data and data["photo"] is not None:
-        await _sync_category_photo_to_cms(cat.get("name", ""), str(data["photo"]))
-    await _sync_store_categories_to_cms()
+        await _sync_category_photo_to_cms(new_name, str(data["photo"]))
+    await sync_store_categories_to_cms()
     return cat
 
 @router.delete("/{category_id}")
@@ -168,5 +222,5 @@ async def delete_category(category_id: str, admin: dict = Depends(require_admin)
         raise HTTPException(status_code=404, detail="Category not found")
     del store.categories[category_id]
     store.save_state(bump_catalog=True)
-    await _sync_store_categories_to_cms()
+    await sync_store_categories_to_cms()
     return {"message": "Category deleted successfully"}

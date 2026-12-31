@@ -40,7 +40,7 @@ from app.services.telemetry_service import (
 )
 from app.routers import (
     auth, users, jobs, applications, resumes,
-    categories, admin, notifications, health, content, locations, analytics, billing, chat, wallet
+    categories, admin, admin_db, notifications, health, content, locations, analytics, billing, chat, wallet
 )
 
 logging.basicConfig(
@@ -62,6 +62,7 @@ async def lifespan(app: FastAPI):
     await db_manager.connect()
     from app.services.seed_service import store
     await store.load_from_mongo()
+    await categories.sync_store_categories_to_cms()
     from app.services.digest_service import digest_scheduler_loop
     digest_task = asyncio.create_task(digest_scheduler_loop()) if settings.ENABLE_DIGEST_SCHEDULER else None
     
@@ -351,6 +352,7 @@ app.include_router(applications.router, prefix=api_prefix)
 app.include_router(resumes.router, prefix=api_prefix)
 app.include_router(categories.router, prefix=api_prefix)
 app.include_router(admin.router, prefix=api_prefix)
+app.include_router(admin_db.router, prefix=api_prefix)
 app.include_router(notifications.router, prefix=api_prefix)
 app.include_router(notifications.contact_router, prefix=api_prefix)
 app.include_router(content.router, prefix=api_prefix)

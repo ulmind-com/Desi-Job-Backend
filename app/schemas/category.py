@@ -16,6 +16,7 @@ class CategoryCreate(CategoryBase):
 
 class CategoryUpdate(BaseModel):
     name: Optional[str] = None
+    slug: Optional[str] = None
     icon: Optional[str] = None
     photo: Optional[str] = None
     description: Optional[str] = None
