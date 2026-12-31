@@ -268,66 +268,59 @@
   },
   "categories": {
     "pill": "Categories",
+    "home_category_limit": 10,
+    "jobs_label": "open jobs",
+    "job_label": "open job",
     "title": "Popular Categories",
     "button_label": "View All Categories",
     "items": [
       {
         "name": "Hotel, Motel Front Desk Jobs",
-        "providers": 28,
         "icon": "hotel",
         "photo": "/categories/hotel-front-desk.jpg"
       },
       {
         "name": "Dunkin, Tropical Drive-Thru Jobs",
-        "providers": 34,
         "icon": "coffee",
         "photo": "/categories/drive-thru-coffee.jpg"
       },
       {
         "name": "Gas Station / Corner Store Jobs",
-        "providers": 42,
         "icon": "fuel",
         "photo": "/categories/gas-station-store.jpg"
       },
       {
         "name": "Indian Cook & Kitchen Staff",
-        "providers": 25,
         "icon": "cook",
         "photo": "/categories/indian-cook-kitchen.jpg"
       },
       {
         "name": "Warehouse & Packaging",
-        "providers": 29,
         "icon": "truck",
         "photo": "/categories/warehouse-packaging.jpg"
       },
       {
         "name": "Restaurant Server & Busser",
-        "providers": 22,
         "icon": "food",
         "photo": "/categories/restaurant-server.jpg"
       },
       {
         "name": "Housekeeping & Hotel Cleaning",
-        "providers": 18,
         "icon": "home",
         "photo": "/categories/housekeeping-cleaning.jpg"
       },
       {
         "name": "Delivery & Truck Driver",
-        "providers": 36,
         "icon": "taxi",
         "photo": "/categories/delivery-truck-driver.jpg"
       },
       {
         "name": "Convenience Store Cashier",
-        "providers": 31,
         "icon": "store",
         "photo": "/categories/convenience-store-cashier.jpg"
       },
       {
         "name": "Handyman & Maintenance",
-        "providers": 15,
         "icon": "wrench",
         "photo": "/categories/handyman-maintenance.jpg"
       }
@@ -335,61 +328,51 @@
     "more_items": [
       {
         "name": "Automotive & Mechanic",
-        "providers": 14,
         "icon": "car",
         "photo": "/categories/automotive-mechanic.jpg"
       },
       {
         "name": "Bakery & Sweet Maker",
-        "providers": 11,
         "icon": "food",
         "photo": "/categories/bakery-sweet-maker.jpg"
       },
       {
         "name": "Security Guard & Night Watch",
-        "providers": 16,
         "icon": "shield",
         "photo": "/categories/security-guard.jpg"
       },
       {
         "name": "Salon & Beauty Services",
-        "providers": 12,
         "icon": "sparkles",
         "photo": "/categories/salon-beauty.jpg"
       },
       {
         "name": "Construction & General Labor",
-        "providers": 20,
         "icon": "hammer",
         "photo": "/categories/construction-labor.jpg"
       },
       {
         "name": "Electrician & Wireman",
-        "providers": 9,
         "icon": "zap",
         "photo": "/categories/electrician-wireman.jpg"
       },
       {
         "name": "Plumbing & Pipe Fitting",
-        "providers": 8,
         "icon": "plumbing",
         "photo": "/categories/plumbing-pipe.jpg"
       },
       {
         "name": "Moving & Packing Services",
-        "providers": 13,
         "icon": "truck",
         "photo": "/categories/moving-packing.jpg"
       },
       {
         "name": "Laundry & Dry Cleaning",
-        "providers": 10,
         "icon": "laundry",
         "photo": "/categories/laundry-cleaning.jpg"
       },
       {
         "name": "Farm & Landscaping Worker",
-        "providers": 9,
         "icon": "leaf",
         "photo": "/categories/farm-landscaping.jpg"
       }
@@ -798,6 +781,74 @@
     ]
   },
   "profile_page": {
+    "public_profile_origin": "",
+    "layout_width_px": 1560,
+    "rail_width_px": 320,
+    "rail_gap_px": 20,
+    "use_three_columns": true,
+    "left_rail": ["profile_links", "similar_profiles", "people"],
+    "right_rail": ["categories", "nearby"],
+    "show_profile_links": true,
+    "show_nearby": true,
+    "show_experience": true,
+    "show_education": true,
+    "show_certifications": true,
+    "experience_heading": "Experience",
+    "education_heading": "Education",
+    "certifications_heading": "Licenses & certifications",
+    "present_label": "Present",
+    "profile_link_copied": "Link copied",
+    "profile_copy_failed": "Select the profile address to copy it.",
+    "profile_open_label": "Open profile in a new tab",
+    "profile_copy_label": "Copy profile link",
+    "profile_loading_label": "Loading member profile…",
+    "profile_missing_title": "Profile unavailable",
+    "profile_missing_detail": "This profile may be inactive or unavailable.",
+    "profile_error_title": "Could not load this profile",
+    "profile_retry_label": "Try again",
+    "profile_dashboard_label": "Open Dashboard",
+    "profile_browse_label": "Browse Jobs",
+    "profile_edit_label": "Profile & Settings",
+    "profile_resume_label": "AI Resume Transcriber",
+    "profile_add_resume_label": "Add experience or education",
+    "profile_contact_locked_label": "Contact details are private.",
+    "profile_show_details_label": "Show details",
+    "profile_organization_label": "Desi Jobs Community",
+    "profile_employer_label": "Hiring Manager",
+    "profile_seeker_label": "Job Seeker",
+    "profile_post_label": "Post a Job",
+    "profile_message_label": "Message",
+    "profile_call_label": "Call",
+    "profile_unlock_label": "Unlock Phone & Email",
+    "profile_unlocking_label": "Unlocking…",
+    "profile_joined_label": "Joined",
+    "profile_applications_label": "applications",
+    "profile_resumes_label": "ATS resumes",
+    "profile_posted_label": "posted jobs",
+    "profile_location_label": "Preferred",
+    "profile_skills_less_label": "Show fewer skills",
+    "profile_close_label": "Close",
+    "profile_email_label": "Email",
+    "profile_phone_label": "Phone",
+    "profile_less_label": "Show less",
+    "profile_contact_title": "Contact details are locked",
+    "profile_contact_hint": "Unlock this candidate’s contact details to call or email directly.",
+    "profile_unlock_error": "Could not unlock this contact.",
+    "profile_quota_error": "Free contact limit reached. Manage access in Find Candidates.",
+    "profile_cover_label": "Profile cover",
+    "profile_edit_cover_label": "Edit cover",
+    "profile_edit_photo_label": "Edit photo",
+    "profile_edit_languages_label": "Edit languages",
+    "profile_edit_preferences_label": "Edit work preferences",
+    "profile_edit_about_label": "Edit About",
+    "profile_edit_skills_label": "Edit Skills",
+    "profile_about_limit": 220,
+    "profile_skills_limit": 8,
+    "profile_add_job_label": "Post a Job",
+    "profile_build_resume_label": "Build Resume",
+    "profile_manage_featured_label": "Manage featured items",
+    "profile_resume_badge": "ATS Resume",
+    "profile_job_badge": "Hiring now",
     "banner_gradient": "linear-gradient(120deg, #17324D 0%, #0A66C2 55%, #1E40AF 100%)",
     "open_to_work_arc_label": "#OPENTOWORK",
     "open_to_cta": "Open to",

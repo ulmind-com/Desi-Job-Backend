@@ -27,7 +27,7 @@ from app.services.semantic_search import (
 )
 from app.services.quota_service import access_job_for_user, get_monetization_config, mask_email, mask_phone
 from app.services.email_service import trigger_email_background, _simple_html
-from app.routers.categories import bind_job_category, job_category_id, public_jobs, resolve_category, sync_store_categories_to_cms
+from app.routers.categories import bind_job_category, category_index, job_category_id, ordered_categories, public_jobs, resolve_category, sync_store_categories_to_cms
 from app.routers.locations import resolve_us_state
 from app.routers.content import get_cms_section
 from app.core.timezone_utils import format_portal_datetime, parse_dt_utc
@@ -141,7 +141,8 @@ async def list_jobs(
     selected = (category or "").strip()
     if selected.lower() == "all":
         selected = ""
-    selected_id = resolve_category(selected)
+    index = category_index()
+    selected_id = resolve_category(selected, index)
     for job in public_jobs():
         created_dt = parse_dt_utc(job.get("created_at"))
         if cutoff_dt is not None:
@@ -161,7 +162,7 @@ async def list_jobs(
         if selected:
             job_name = str(job.get("category") or "").strip()
             if selected_id:
-                if job_category_id(job) != selected_id:
+                if job_category_id(job, index) != selected_id:
                     continue
             elif job_name.casefold() != selected.casefold():
                 continue
@@ -248,6 +249,7 @@ async def list_jobs(
         {
             **j,
             **_sanitize_job_preview_fields(j, 220),
+            "category_id": job_category_id(j, index),
             "company_logo": slim_media_ref(j.get("company_logo")),
             "responsibilities": [],
             "requirements": [],
@@ -285,7 +287,8 @@ async def get_jobs_filter_options(request: Request, response: Response):
     employment_types: set[str] = set()
     experience_levels: set[str] = set()
     salary_periods: set[str] = set()
-    categories: dict[str, int] = {}
+    index = category_index()
+    categories = {cat["name"]: 0 for cat in ordered_categories() if cat.get("is_active", True)}
     skill_counts: dict[str, int] = {}
     skill_labels: dict[str, str] = {}
 
@@ -299,7 +302,7 @@ async def get_jobs_filter_options(request: Request, response: Response):
         if job.get("salary_period"):
             salary_periods.add(str(job["salary_period"]))
         cat = str(job.get("category") or "").strip()
-        category_record = store.categories.get(job_category_id(job))
+        category_record = store.categories.get(job_category_id(job, index))
         if category_record:
             cat = category_record["name"] if category_record.get("is_active", True) else ""
         if cat:
@@ -315,7 +318,7 @@ async def get_jobs_filter_options(request: Request, response: Response):
     # Also include active category names as fallback skill tags if few explicit job skills exist
     for cat_name in categories:
         c_key = cat_name.lower()
-        if c_key not in skill_counts:
+        if categories[cat_name] and c_key not in skill_counts:
             skill_counts[c_key] = categories[cat_name]
             skill_labels[c_key] = cat_name
 
@@ -331,7 +334,7 @@ async def get_jobs_filter_options(request: Request, response: Response):
         "salary_periods": sorted(salary_periods),
         "categories": [
             {"name": name, "count": count}
-            for name, count in sorted(categories.items(), key=lambda x: (-x[1], x[0]))
+            for name, count in categories.items()
         ],
         "popular_skills": popular_skills,
         "posted_within_options": [
@@ -357,6 +360,7 @@ async def list_jobs_seo_index(
     response.headers["ETag"] = etag
 
     active = list(public_jobs())
+    index = category_index()
     active.sort(
         key=lambda j: parse_dt_utc(j.get("created_at")) or datetime.min.replace(tzinfo=timezone.utc),
         reverse=True,
@@ -386,7 +390,7 @@ async def list_jobs_seo_index(
             "company": j.get("company"),
             "company_logo": slim_media_ref(j.get("company_logo")),
             "category": j.get("category"),
-            "category_id": j.get("category_id"),
+            "category_id": job_category_id(j, index),
             **_sanitize_job_preview_fields(j, 110),
             "skills": list(j.get("skills") or [])[:4],
             "location": j.get("location"),

@@ -421,9 +421,19 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
     }
 
 
+def _profile_sections(resumes: list[dict]) -> dict:
+    resume = next((r for r in resumes if r.get("is_default")), resumes[0] if resumes else {})
+    data = resume.get("data") or {}
+    return {
+        "work_experience": data.get("work_experience") or data.get("experience") or [],
+        "education": data.get("education") or [],
+        "certifications": data.get("certifications") or [],
+    }
+
+
 def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
     """Shared helper for dynamic analytics, featured items, and suggested categories (zero hardcoding)."""
-    from app.routers.categories import _default_photo_by_name, category_job_counts
+    from app.routers.categories import _default_photo_by_name, category_job_counts, ordered_categories
 
     user_id = str(target_user.get("id") or "")
     role = str(target_user.get("role") or "job_seeker")
@@ -547,7 +557,8 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
     counts = category_job_counts()
     default_photos = _default_photo_by_name()
     suggested_cats = []
-    for cat_id, cat in store.categories.items():
+    for cat in ordered_categories():
+        cat_id = cat["id"]
         if cat.get("is_active") is False:
             continue
         cname = str(cat.get("name") or "").strip()
@@ -565,12 +576,12 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
             "image_url": slim_media_ref(photo_ref),
             "href": "/jobs?" + urlencode({"category": cat_id}),
         })
-    suggested_cats.sort(key=lambda c: c["jobs_count"], reverse=True)
 
     return {
-        "analytics": analytics_items,
-        "featured_items": featured_items[:6],
+        "analytics": analytics_items if is_owner else [],
+        "featured_items": [item for item in featured_items if is_owner or item["kind"] == "job"][:6],
         "suggested_categories": suggested_cats[:3],
+        "profile_sections": _profile_sections(user_resumes) if is_owner else {},
     }
 
 
@@ -629,7 +640,7 @@ async def get_user_public_insights(
             detail="Please sign in to view member profiles.",
         )
     target = store.users.get(user_id)
-    if not target:
+    if not target or not target.get("is_active", True):
         raise HTTPException(status_code=404, detail="User not found")
 
     viewer_id = str(viewer.get("sub") or "") if viewer else ""
@@ -690,7 +701,7 @@ async def get_user_public_profile(
             detail="Please sign in to view member profiles.",
         )
     user = store.users.get(user_id)
-    if not user:
+    if not user or not user.get("is_active", True):
         raise HTTPException(status_code=404, detail="User not found")
     viewer_id_check = str(viewer.get("sub") or "") if viewer else ""
     if viewer_id_check != user_id:
@@ -702,7 +713,7 @@ async def get_user_public_profile(
         key=lambda r: str(r.get("updated_at") or r.get("created_at") or ""),
         reverse=True,
     )
-    latest_resume = user_resumes[0] if user_resumes else None
+    latest_resume = next((r for r in user_resumes if r.get("is_default")), user_resumes[0] if user_resumes else None)
     res_data = (latest_resume or {}).get("data") or {}
 
     viewer_id = str(viewer.get("sub") or "") if viewer else ""
@@ -762,9 +773,7 @@ async def get_user_public_profile(
         "applications_count": apps_count,
         # Full job-seeker resume details visible to hiring managers & owner
         "resume_summary": res_data.get("professional_summary") or "",
-        "work_experience": res_data.get("work_experience") or res_data.get("experience") or [],
-        "education": res_data.get("education") or [],
-        "certifications": res_data.get("certifications") or [],
+        **_profile_sections(user_resumes),
         "has_resume": bool(latest_resume),
         # Gated contact fields (respects backend candidate contact visibility & unlock quota)
         "phone": (user.get("phone") or res_data.get("phone") or "") if contact_unlocked else "",

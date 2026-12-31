@@ -10,7 +10,7 @@ from app.core.database import db_manager
 from app.core.pagination import paginate_items
 from app.core.security import require_admin
 from app.routers.categories import (
-    bind_job_category, category_job_counts, delete_category, sync_store_categories_to_cms, update_category,
+    bind_job_category, category_job_counts, delete_category, ordered_categories, sync_store_categories_to_cms, update_category,
 )
 from app.schemas.category import CategoryUpdate
 from app.routers.content import cache as cms_cache, _ensure_loaded, _persist
@@ -79,18 +79,17 @@ def _get_collection_Meta() -> List[Dict[str, Any]]:
 
 
 def _read_collection_records(name: str) -> List[Dict[str, Any]]:
-    if name in ("categories", "jobs", "users", "applications", "resumes", "wallets", "payments", "blocked_ips"):
+    if name == "categories":
+        counts = category_job_counts()
+        return [_sanitize_doc({**cat, "jobs_count": counts.get(cat["id"], 0)}) for cat in ordered_categories()]
+    if name in ("jobs", "users", "applications", "resumes", "wallets", "payments", "blocked_ips"):
         bucket = getattr(store, name, {}) or {}
         if isinstance(bucket, dict):
             rows = []
-            counts = category_job_counts() if name == "categories" else {}
             for k, v in bucket.items():
                 if isinstance(v, dict):
                     row = dict(v)
                     row.setdefault("id", str(k))
-                    if name == "categories":
-                        row["id"] = str(k)
-                        row["jobs_count"] = counts.get(k, 0)
                     rows.append(_sanitize_doc(row))
                 else:
                     rows.append({"id": str(k), "value": _sanitize_doc(v)})
@@ -269,6 +268,9 @@ async def patch_db_collection_record(
         if item_id not in cms_cache.sections:
             raise HTTPException(status_code=404, detail="CMS section not found")
         target = updates.get("data") if isinstance(updates.get("data"), dict) else updates
+        if item_id == "categories":
+            target = {key: value for key, value in target.items() if key not in ("items", "more_items")}
+            store.catalog_version += 1
         cms_cache.sections[item_id] = {**(cms_cache.sections.get(item_id) or {}), **target}
         await _persist(item_id)
         gateway_cache.invalidate_prefixes("/api/v1")

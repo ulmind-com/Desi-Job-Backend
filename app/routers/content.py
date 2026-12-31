@@ -153,33 +153,41 @@ def _merged(section: str) -> Any:
             data = override
     else:
         data = default_val
-    if section == "hero" and isinstance(data, dict):
+    if section == "profile_page" and isinstance(data, dict):
+        from urllib.parse import urlsplit
+
+        origin = str(data.get("public_profile_origin") or settings.FRONTEND_URL).strip()
+        try:
+            parsed = urlsplit(origin)
+            if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username:
+                raise ValueError
+            data["public_profile_origin"] = f"{parsed.scheme}://{parsed.netloc}"
+        except ValueError:
+            data["public_profile_origin"] = settings.FRONTEND_URL.rstrip("/")
+        for key, minimum, maximum in (
+            ("layout_width_px", 1000, 2000),
+            ("rail_width_px", 240, 400),
+            ("rail_gap_px", 8, 40),
+            ("profile_about_limit", 60, 3000),
+            ("profile_skills_limit", 1, 100),
+        ):
+            try:
+                data[key] = max(minimum, min(maximum, int(data[key])))
+            except (ValueError, TypeError, OverflowError):
+                data[key] = default_val[key]
+        for key in ("left_rail", "right_rail"):
+            if not isinstance(data[key], list):
+                data[key] = default_val[key]
+            data[key] = [card for card in data[key] if isinstance(card, str)]
+    elif section == "hero" and isinstance(data, dict):
         cities = data.get("cities")
         if not isinstance(cities, list) or any(str(c).strip().lower() in NON_US_LEGACY_CITIES for c in cities):
             data["cities"] = copy.deepcopy(DEFAULTS["hero"]["cities"])
         data["countries"] = ["USA"]
     elif section == "categories" and isinstance(data, dict):
-        cat_defaults = DEFAULTS.get("categories", {})
-        aliases_raw = data.get("photo_aliases") or cat_defaults.get("photo_aliases") or {}
-        default_photos: Dict[str, str] = {
-            str(k).strip().lower(): str(v)
-            for k, v in aliases_raw.items()
-            if str(k).strip() and str(v).strip()
-        }
-        for group_key in ("items", "more_items"):
-            for def_item in cat_defaults.get(group_key, []):
-                if isinstance(def_item, dict) and def_item.get("name") and def_item.get("photo"):
-                    default_photos[str(def_item["name"]).strip().lower()] = str(def_item["photo"])
-        for group_key in ("items", "more_items"):
-            group_list = data.get(group_key)
-            if isinstance(group_list, list):
-                for item in group_list:
-                    if isinstance(item, dict) and not str(item.get("photo") or "").strip():
-                        name_key = str(item.get("name") or "").strip().lower()
-                        icon_key = str(item.get("icon") or "").strip().lower()
-                        matched_photo = default_photos.get(name_key) or default_photos.get(icon_key)
-                        if matched_photo:
-                            item["photo"] = matched_photo
+        from app.routers.categories import category_content
+
+        data = category_content(data)
     elif section == "site" and isinstance(data, dict) and isinstance(data.get("nav"), list):
         default_vis_by_href: Dict[str, str] = {}
         for nav_item in DEFAULTS.get("site", {}).get("nav", []):
@@ -296,7 +304,7 @@ def _etag_for(tag: str) -> str:
 async def get_public_content(request: Request, response: Response):
     """All public website sections (admin_* dashboards are excluded)."""
     await _ensure_loaded()
-    etag = _etag_for(f"pub:{cache.updated_at}")
+    etag = _etag_for(f"pub:{cache.updated_at}:{store.catalog_version}")
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
@@ -312,7 +320,7 @@ async def get_public_section(section: str, request: Request, response: Response)
     if section.startswith(ADMIN_PREFIX):
         raise HTTPException(status_code=404, detail=f"Unknown content section '{section}'")
     await _ensure_loaded()
-    etag = _etag_for(f"pub:{section}:{cache.updated_at}")
+    etag = _etag_for(f"pub:{section}:{cache.updated_at}:{store.catalog_version}")
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag})
     response.headers["ETag"] = etag
@@ -350,11 +358,17 @@ async def update_section(section: str, data: Any = Body(...), admin: dict = Depe
     if len(json.dumps(data, ensure_ascii=False).encode("utf-8")) > MAX_SECTION_BYTES:
         raise HTTPException(status_code=413, detail="Section content is too large")
     await _ensure_loaded()
+    if section == "categories":
+        # The catalog owns membership, order and counts. CMS controls presentation.
+        previous = cache.sections.get(section) or {}
+        data = {**previous, **{k: v for k, v in data.items() if k not in ("items", "more_items")}}
+        store.catalog_version += 1
+        gateway_cache.invalidate_prefixes("/api/v1/jobs")
     cache.sections[section] = data
     await _persist(section)
     gateway_cache.invalidate_prefixes("/api/v1/content", "/api/v1/categories")
     _audit(admin, "CONTENT_UPDATED", section)
-    return {"section": section, "data": data, "updated_at": cache.updated_at}
+    return {"section": section, "data": _merged(section) if section == "categories" else data, "updated_at": cache.updated_at}
 
 
 @router.post("/admin/content/{section}/reset")
@@ -362,6 +376,9 @@ async def reset_section(section: str, admin: dict = Depends(require_admin)):
     _require_known(section)
     await _ensure_loaded()
     cache.sections.pop(section, None)
+    if section == "categories":
+        store.catalog_version += 1
+        gateway_cache.invalidate_prefixes("/api/v1/jobs")
     await _persist(section)
     gateway_cache.invalidate_prefixes("/api/v1/content", "/api/v1/categories")
     _audit(admin, "CONTENT_RESET", section)

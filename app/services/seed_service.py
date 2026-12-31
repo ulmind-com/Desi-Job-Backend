@@ -859,7 +859,7 @@ class InMemoryStore:
 
         if bump_catalog:
             self.catalog_version += 1
-            gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories")
+            gateway_cache.invalidate_prefixes("/api/v1/jobs", "/api/v1/categories", "/api/v1/content")
         elif scope in ("core", "all"):
             gateway_cache.invalidate_prefixes(
                 "/api/v1/billing/monetization-config",
@@ -1029,26 +1029,26 @@ class InMemoryStore:
 
         # 4. Job Categories (Matching Reference Image 1 & Client Demand)
         categories_data = [
-            {"name": "Hotel, Motel Front Desk Jobs", "slug": "hotel-motel-front-desk-jobs", "icon": "Hotel", "count": 28},
-            {"name": "Dunkin, Tropical Drive-Thru Jobs", "slug": "dunkin-tropical-drive-thru-jobs", "icon": "Coffee", "count": 34},
-            {"name": "Gas Station / Corner Store Jobs", "slug": "gas-station-corner-store-jobs", "icon": "Fuel", "count": 42},
-            {"name": "Indian Cook & Kitchen Staff", "slug": "indian-cook-kitchen-staff", "icon": "CookingPot", "count": 25},
-            {"name": "Warehouse & Packaging", "slug": "warehouse-packaging", "icon": "Truck", "count": 29},
-            {"name": "Restaurant Server & Busser", "slug": "restaurant-server-busser", "icon": "Utensils", "count": 22},
-            {"name": "Housekeeping & Hotel Cleaning", "slug": "housekeeping-hotel-cleaning", "icon": "Home", "count": 18},
-            {"name": "Delivery & Truck Driver", "slug": "delivery-truck-driver", "icon": "CarTaxiFront", "count": 36},
-            {"name": "Convenience Store Cashier", "slug": "convenience-store-cashier", "icon": "Store", "count": 31},
-            {"name": "Handyman & Maintenance", "slug": "handyman-maintenance", "icon": "Wrench", "count": 15},
-            {"name": "Automotive & Mechanic", "slug": "automotive-mechanic", "icon": "Car", "count": 14},
-            {"name": "Bakery & Sweet Maker", "slug": "bakery-sweet-maker", "icon": "UtensilsCrossed", "count": 11},
-            {"name": "Security Guard & Night Watch", "slug": "security-guard-night-watch", "icon": "ShieldCheck", "count": 16},
-            {"name": "Salon & Beauty Services", "slug": "salon-beauty-services", "icon": "Sparkles", "count": 12},
-            {"name": "Construction & General Labor", "slug": "construction-general-labor", "icon": "Hammer", "count": 20},
-            {"name": "Electrician & Wireman", "slug": "electrician-wireman", "icon": "Zap", "count": 9},
-            {"name": "Plumbing & Pipe Fitting", "slug": "plumbing-pipe-fitting", "icon": "Droplets", "count": 8},
-            {"name": "Moving & Packing Services", "slug": "moving-packing-services", "icon": "Truck", "count": 13},
-            {"name": "Laundry & Dry Cleaning", "slug": "laundry-dry-cleaning", "icon": "Shirt", "count": 10},
-            {"name": "Farm & Landscaping Worker", "slug": "farm-landscaping-worker", "icon": "Leaf", "count": 9},
+            {"name": "Hotel, Motel Front Desk Jobs", "slug": "hotel-motel-front-desk-jobs", "icon": "Hotel"},
+            {"name": "Dunkin, Tropical Drive-Thru Jobs", "slug": "dunkin-tropical-drive-thru-jobs", "icon": "Coffee"},
+            {"name": "Gas Station / Corner Store Jobs", "slug": "gas-station-corner-store-jobs", "icon": "Fuel"},
+            {"name": "Indian Cook & Kitchen Staff", "slug": "indian-cook-kitchen-staff", "icon": "CookingPot"},
+            {"name": "Warehouse & Packaging", "slug": "warehouse-packaging", "icon": "Truck"},
+            {"name": "Restaurant Server & Busser", "slug": "restaurant-server-busser", "icon": "Utensils"},
+            {"name": "Housekeeping & Hotel Cleaning", "slug": "housekeeping-hotel-cleaning", "icon": "Home"},
+            {"name": "Delivery & Truck Driver", "slug": "delivery-truck-driver", "icon": "CarTaxiFront"},
+            {"name": "Convenience Store Cashier", "slug": "convenience-store-cashier", "icon": "Store"},
+            {"name": "Handyman & Maintenance", "slug": "handyman-maintenance", "icon": "Wrench"},
+            {"name": "Automotive & Mechanic", "slug": "automotive-mechanic", "icon": "Car"},
+            {"name": "Bakery & Sweet Maker", "slug": "bakery-sweet-maker", "icon": "UtensilsCrossed"},
+            {"name": "Security Guard & Night Watch", "slug": "security-guard-night-watch", "icon": "ShieldCheck"},
+            {"name": "Salon & Beauty Services", "slug": "salon-beauty-services", "icon": "Sparkles"},
+            {"name": "Construction & General Labor", "slug": "construction-general-labor", "icon": "Hammer"},
+            {"name": "Electrician & Wireman", "slug": "electrician-wireman", "icon": "Zap"},
+            {"name": "Plumbing & Pipe Fitting", "slug": "plumbing-pipe-fitting", "icon": "Droplets"},
+            {"name": "Moving & Packing Services", "slug": "moving-packing-services", "icon": "Truck"},
+            {"name": "Laundry & Dry Cleaning", "slug": "laundry-dry-cleaning", "icon": "Shirt"},
+            {"name": "Farm & Landscaping Worker", "slug": "farm-landscaping-worker", "icon": "Leaf"},
         ]
         
         for idx, cat in enumerate(categories_data):
@@ -1061,14 +1061,9 @@ class InMemoryStore:
                 "description": f"Verified open positions and providers in {cat['name']}",
                 "is_active": True,
                 "display_order": idx + 1,
-                "jobs_count": 0,
                 "created_at": now,
                 "updated_at": now
             }
-
-        # No fake/dummy jobs, resumes, applications, or user accounts seeded on fresh deploy.
-        for cat_id, cat in self.categories.items():
-            cat["jobs_count"] = 0
 
         # No fake resumes, applications, or candidate notifications seeded!
         self.audit_logs.append({

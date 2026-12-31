@@ -22,6 +22,7 @@ class CategoryUpdate(BaseModel):
     description: Optional[str] = None
     is_active: Optional[bool] = None
     display_order: Optional[int] = None
+    aliases: Optional[list[str]] = None
 
 class CategoryOut(CategoryBase):
     id: str
