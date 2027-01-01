@@ -29,7 +29,8 @@ from app.services.quota_service import access_job_for_user, get_monetization_con
 from app.services.email_service import trigger_email_background, _simple_html
 from app.routers.categories import bind_job_category, category_index, job_category_id, ordered_categories, public_jobs, resolve_category, sync_store_categories_to_cms
 from app.routers.locations import resolve_us_state
-from app.routers.content import get_cms_section
+from app.routers.content import get_cms_section, get_cms_section_sync
+from app.services.job_text import format_job_text
 from app.core.timezone_utils import format_portal_datetime, parse_dt_utc
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
@@ -49,16 +50,22 @@ _PHONE_PREVIEW_RE = re.compile(r"(?<!\d)(?:\+?1[-.\s]*)?\(?\d{3}\)?[-.\s]*\d{3}[
 _EMAIL_PREVIEW_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.IGNORECASE)
 
 
-def _mask_preview_text(text: Optional[str], limit: int = 300) -> str:
-    clean = (text or "")[:limit]
+def _mask_preview_text(text: Optional[str], limit: int | None = None) -> str:
+    clean = text or ""
     clean = _PHONE_PREVIEW_RE.sub("[Unlock details to view phone]", clean)
     clean = _EMAIL_PREVIEW_RE.sub("[Unlock details to view email]", clean)
-    return clean
+    return clean[:limit]
 
 
-def _sanitize_job_preview_fields(j: dict, desc_limit: int = 300) -> dict:
+def _sanitize_job_preview_fields(j: dict, policy: dict, desc_limit: int, *, skill_limit: int | None = None) -> dict:
+    formatted = format_job_text(j, policy)
+    if skill_limit is not None:
+        for field in ("responsibilities", "requirements", "benefits"):
+            formatted.pop(field, None)
+        formatted["skills"] = (formatted.get("skills", j.get("skills")) or [])[:skill_limit]
     return {
-        "description": _mask_preview_text(j.get("description"), desc_limit),
+        **formatted,
+        "description": _mask_preview_text(formatted.get("description", j.get("description")), desc_limit),
         "contact_phone": mask_phone(j.get("contact_phone")) if j.get("contact_phone") else None,
         "hiring_manager_phone": mask_phone(j.get("hiring_manager_phone")) if j.get("hiring_manager_phone") else None,
         "contact_email": mask_email(j.get("contact_email")) if j.get("contact_email") else None,
@@ -245,16 +252,16 @@ async def list_jobs(
     total = len(scored_results)
     total_pages = max(1, (total + limit - 1) // limit)
     start_idx = (page - 1) * limit
+    text_policy = get_cms_section_sync("jobs_search")
     paged_items = [
         {
             **j,
-            **_sanitize_job_preview_fields(j, 220),
+            **_sanitize_job_preview_fields(j, text_policy, 220, skill_limit=6),
             "category_id": job_category_id(j, index),
             "company_logo": slim_media_ref(j.get("company_logo")),
             "responsibilities": [],
             "requirements": [],
             "benefits": [],
-            "skills": list(j.get("skills") or [])[:6],
             "skill_match_score": s_score if s_score > 0 else None,
             "matched_user_skills": m_skills,
         }
@@ -383,6 +390,7 @@ async def list_jobs_seo_index(
             city_counts[c_slug]["jobs_count"] += 1
 
     paged, meta = paginate_items(active, page, limit)
+    text_policy = get_cms_section_sync("jobs_search")
     slim_items = [
         {
             "id": j.get("id"),
@@ -391,8 +399,8 @@ async def list_jobs_seo_index(
             "company_logo": slim_media_ref(j.get("company_logo")),
             "category": j.get("category"),
             "category_id": job_category_id(j, index),
-            **_sanitize_job_preview_fields(j, 110),
-            "skills": list(j.get("skills") or [])[:4],
+            **_sanitize_job_preview_fields(j, text_policy, 110, skill_limit=4),
+
             "location": j.get("location"),
             "country": j.get("country", "USA"),
             "city": j.get("city"),
@@ -606,11 +614,7 @@ async def get_job_details(job_id: str, request: Request, response: Response):
     response.headers["ETag"] = etag
     return {
         **job,
-        **_sanitize_job_preview_fields(job, 1500),
-        "responsibilities": list(job.get("responsibilities") or []),
-        "requirements": list(job.get("requirements") or []),
-        "benefits": list(job.get("benefits") or []),
-        "skills": list(job.get("skills") or []),
+        **_sanitize_job_preview_fields(job, get_cms_section_sync("jobs_search"), 1500),
     }
 
 
@@ -640,7 +644,7 @@ async def access_job_details(job_id: str, user: dict = Depends(require_auth)):
             "quota": quota,
         }
 
-    enriched_job = job.copy()
+    enriched_job = {**job, **format_job_text(job, get_cms_section_sync("jobs_search"))}
     employer = store.users.get(job.get("employer_id") or "", {})
     raw_phone = (
         enriched_job.get("hiring_manager_phone")
@@ -674,6 +678,8 @@ async def access_job_details(job_id: str, user: dict = Depends(require_auth)):
         enriched_job["contact_email"] = mask_email(raw_email) if raw_email else None
         enriched_job["hiring_manager_phone"] = None
         enriched_job["hiring_manager_email"] = None
+        description = enriched_job.get("description") or ""
+        enriched_job["description"] = _mask_preview_text(description)
 
     return {
         "allowed": True,

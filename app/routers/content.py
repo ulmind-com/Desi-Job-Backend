@@ -207,6 +207,22 @@ def _merged(section: str) -> Any:
                 for child in children:
                     if isinstance(child, dict) and not child.get("visibility") and child.get("href") in default_vis_by_href:
                         child["visibility"] = default_vis_by_href[str(child["href"])]
+    elif section == "jobs_search" and isinstance(data, dict):
+        for key, low, high in (
+            ("job_title_size_px", 18, 32),
+            ("job_heading_size_px", 15, 22),
+            ("job_body_size_px", 14, 19),
+            ("job_body_line_height", 1.4, 2.0),
+        ):
+            try:
+                data[key] = min(high, max(low, float(data[key])))
+            except (ValueError, TypeError, OverflowError):
+                data[key] = default_val[key]
+        for key in ("normalize_job_text", "remove_repeated_job_title"):
+            if not isinstance(data[key], bool):
+                data[key] = default_val[key]
+        if data["job_font_family"] not in ("jakarta", "poppins", "system"):
+            data["job_font_family"] = default_val["job_font_family"]
     elif section == "post_job" and isinstance(data, dict):
         mon = getattr(store, "monetization_config", None) or {}
         if mon.get("job_post_cooldown_minutes") is not None:
@@ -366,9 +382,13 @@ async def update_section(section: str, data: Any = Body(...), admin: dict = Depe
         gateway_cache.invalidate_prefixes("/api/v1/jobs")
     cache.sections[section] = data
     await _persist(section)
+    if section == "jobs_search":
+        store.catalog_version += 1
+        gateway_cache.invalidate_prefixes("/api/v1/jobs")
     gateway_cache.invalidate_prefixes("/api/v1/content", "/api/v1/categories")
     _audit(admin, "CONTENT_UPDATED", section)
-    return {"section": section, "data": _merged(section) if section == "categories" else data, "updated_at": cache.updated_at}
+    saved = _merged(section) if section in ("categories", "jobs_search") else data
+    return {"section": section, "data": saved, "updated_at": cache.updated_at}
 
 
 @router.post("/admin/content/{section}/reset")
@@ -380,6 +400,9 @@ async def reset_section(section: str, admin: dict = Depends(require_admin)):
         store.catalog_version += 1
         gateway_cache.invalidate_prefixes("/api/v1/jobs")
     await _persist(section)
+    if section == "jobs_search":
+        store.catalog_version += 1
+        gateway_cache.invalidate_prefixes("/api/v1/jobs")
     gateway_cache.invalidate_prefixes("/api/v1/content", "/api/v1/categories")
     _audit(admin, "CONTENT_RESET", section)
     return {"section": section, "data": _merged(section), "updated_at": cache.updated_at}
