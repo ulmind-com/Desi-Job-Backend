@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import re
@@ -237,12 +238,8 @@ async def discover_nearby_local_businesses(
     then match them dynamically with active Desi Jobs openings and their hiring manager / poster profiles.
     """
     from app.routers.content import get_cms_section
-    from app.services.nearby_business_service import (
-        attach_openings_and_posters,
-        fetch_nearby_osm_businesses,
-        geocode_us_city_state,
-        get_mapped_opening_businesses,
-    )
+    from app.services.nearby_business_service import attach_openings_and_posters, get_mapped_opening_businesses
+    from app.services.osm_local_index import city_coordinates, nearest_city, search
 
     response.headers["Cache-Control"] = "public, max-age=120, s-maxage=300"
     cfg = await get_cms_section("nearby_businesses")
@@ -268,57 +265,41 @@ async def discover_nearby_local_businesses(
 
     if lat is not None and lon is not None:
         coords = (float(lat), float(lon))
-        rev = await reverse_geocode_us_location(request, response, lat=float(lat), lon=float(lon))
-        resolved_loc = {
-            "city": rev.get("city") or "",
-            "state_code": rev.get("state_code") or "",
-            "state_name": rev.get("state_name") or "",
-            "formatted": rev.get("formatted") or f"{lat:.3f}, {lon:.3f}",
-            "lat": float(lat),
-            "lon": float(lon),
-            "source": "gps",
-        }
+        resolved_loc.update({
+            "formatted": f"{lat:.3f}, {lon:.3f}",
+            "lat": float(lat), "lon": float(lon), "source": "gps",
+        })
+        nearest = await asyncio.to_thread(nearest_city, float(lat), float(lon))
+        if nearest:
+            state = resolve_us_state(nearest[1].replace("-", " "))
+            if state:
+                resolved_loc.update({"city": nearest[0], "state_code": state["code"],
+                                     "state_name": state["name"], "formatted": f"{nearest[0]}, {state['code']}"})
     elif location and location.strip():
-        loc_parts = [p.strip() for p in location.split(",") if p.strip()]
-        city_hint = loc_parts[0] if loc_parts else ""
-        state_hint = loc_parts[1].replace("USA", "").strip() if len(loc_parts) >= 2 else ""
-        matched = match_us_location(state_hint or city_hint, city_hint if state_hint else "")
-        if matched:
-            resolved_loc = {**matched, "source": "profile_location"}
-        else:
-            st_only = resolve_us_state(state_hint or city_hint)
-            resolved_loc = {
-                "city": city_hint,
-                "state_code": st_only["code"] if st_only else state_hint.upper()[:2],
-                "state_name": st_only["name"] if st_only else state_hint,
-                "formatted": location.strip(),
-                "source": "profile_location",
-            }
-        coords = await geocode_us_city_state(resolved_loc["city"], resolved_loc["state_code"])
-
-    if not coords and not resolved_loc.get("city"):
+        parts = [part.strip() for part in location.split(",") if part.strip()]
+        city = parts[0] if parts else ""
+        state = resolve_us_state(parts[1] if len(parts) > 1 else "")
+        if state:
+            resolved_loc.update({"city": city, "state_code": state["code"],
+                                 "state_name": state["name"], "formatted": location.strip(),
+                                 "source": "profile_location"})
+            coords = await asyncio.to_thread(city_coordinates, city, state["name"])
+    else:
         detected = await resolve_us_location_from_request(request)
         if detected.get("detected"):
-            resolved_loc = {
-                "city": detected.get("city") or "",
-                "state_code": detected.get("state_code") or "",
-                "state_name": detected.get("state_name") or "",
-                "formatted": detected.get("formatted") or "",
-                "source": detected.get("source") or "ip_geo",
-            }
-            coords = await geocode_us_city_state(resolved_loc["city"], resolved_loc["state_code"])
+            resolved_loc.update({"city": detected.get("city") or "",
+                                 "state_code": detected.get("state_code") or "",
+                                 "state_name": detected.get("state_name") or "",
+                                 "formatted": detected.get("formatted") or "",
+                                 "source": detected.get("source") or "ip_geo"})
+            coords = await asyncio.to_thread(city_coordinates, resolved_loc["city"], resolved_loc["state_name"])
 
-    raw_businesses: list = []
-    osm_source = "none"
+    raw_businesses = []
+    osm_source = "location_unresolved"
     if coords:
-        resolved_loc["lat"] = coords[0]
-        resolved_loc["lon"] = coords[1]
-        raw_businesses, osm_source = await fetch_nearby_osm_businesses(
-            lat=coords[0],
-            lon=coords[1],
-            radius_meters=effective_radius,
-            fallback_city=resolved_loc.get("city") or "",
-            fallback_state=resolved_loc.get("state_code") or "",
+        resolved_loc["lat"], resolved_loc["lon"] = coords
+        raw_businesses, osm_source = await asyncio.to_thread(
+            search, coords[0], coords[1], effective_radius, category or "all", max_results
         )
 
     matched_items, local_openings = attach_openings_and_posters(

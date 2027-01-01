@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily refresh of HireADesi OpenStreetMap business indexes
+
+[Timer]
+OnCalendar=*-*-* 03:30:00 UTC
+Persistent=true
+Unit=desijobs-nearby-import.service
+
+[Install]
+WantedBy=timers.target

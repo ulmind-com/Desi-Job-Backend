@@ -1,0 +1,13 @@
+[Unit]
+Description=Refresh HireADesi OpenStreetMap business indexes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+ExecStart=/usr/bin/flock -n /opt/desi-jobs-data/nearby/import.lock /usr/bin/python3 /opt/desi-jobs-backend/deploy/import_nearby_osm.py
+Nice=10
+IOSchedulingClass=idle
+MemoryMax=650M
+TimeoutStartSec=infinity
