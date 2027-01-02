@@ -1073,9 +1073,9 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
     loc_str = str(new_job.get("location") or "").strip()
     city_val = str(new_job.get("city") or "").strip()
     state_val = str(new_job.get("state") or "").strip()
-    if loc_str and (not city_val or not state_val):
+    if loc_str:
         parts = [p.strip() for p in loc_str.split(",") if p.strip()]
-        if parts and not city_val:
+        if parts and ("city" not in req.model_fields_set or not city_val):
             city_val = parts[0]
         if len(parts) >= 2 and not state_val:
             cand_st = parts[1].replace("USA", "").strip()

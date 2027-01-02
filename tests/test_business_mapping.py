@@ -2,7 +2,8 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
+import httpx
 
 from fastapi import HTTPException
 from app.services import nearby_business_service as service
@@ -20,12 +21,26 @@ class BusinessMappingTests(unittest.IsolatedAsyncioTestCase):
         original = {"business_address": "12 Main St", "city": "Town", "location": "Town, NY",
                     "business_lat": 40, "business_lon": -73, "business_geo_precision": "pin"}
         self.assertEqual(await service.business_location_update(original, {"business_address": "12 Main St"}), {})
-        with patch.object(service, "geocode_street_address", return_value=None):
+        with patch.object(service, "geocode_street_address", return_value=None), \
+                patch.object(service, "census_address_coordinates", return_value=None):
             result = await service.business_location_update(original, {"business_address": "14 Main St"})
         self.assertEqual(result["business_geo_precision"], "pending")
         self.assertIsNone(result["business_lat"])
         cleared = await service.business_location_update(original, {"business_address": None})
         self.assertIsNone(cleared["business_geo_precision"])
+
+    async def test_census_match_requires_same_street_city_and_state(self):
+        match = {"matchedAddress": "12 MAIN ST, TOWN, NY, 10001",
+                 "addressComponents": {"streetName": "MAIN", "city": "TOWN", "state": "NY"},
+                 "coordinates": {"x": -73, "y": 40}}
+        response = httpx.Response(200, json={"result": {"addressMatches": [match]}},
+                                  request=httpx.Request("GET", "https://example.org"))
+        client = Mock(get=AsyncMock(return_value=response))
+        with patch("app.routers.content.get_cms_section", new=AsyncMock(return_value={})), \
+                patch.object(service, "get_http_client", return_value=client):
+            self.assertEqual(await service.census_address_coordinates("12 Main Street", "Town", "NY"), (40, -73))
+            self.assertIsNone(await service.census_address_coordinates("12 Main Avenue", "Town", "NY"))
+            self.assertIsNone(await service.census_address_coordinates("12 Main Street", "Other", "NY"))
 
     def test_grouping_and_radius(self):
         def job(id, lat, category, precision="pin", status="active"):

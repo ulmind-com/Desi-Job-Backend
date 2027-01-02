@@ -813,6 +813,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
         "business_lat": biz_lat,
         "business_lon": biz_lon,
         "business_geo_precision": biz_precision,
+        "state": state_match.group(1) if state_match else "",
         "business_map_url": biz_map_url,
         "id": job_id,
         "employer_id": user_id,

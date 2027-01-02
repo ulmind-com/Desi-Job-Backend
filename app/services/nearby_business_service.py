@@ -103,6 +103,63 @@ async def geocode_street_address(
     return await asyncio.to_thread(address_coordinates, address, city, state["name"])
 
 
+async def census_address_coordinates(address, city, state_code):
+    """Look up a US street address in the public Census address ranges."""
+    from app.routers.locations import resolve_us_state
+    from app.routers.content import get_cms_section
+
+    state = resolve_us_state(state_code)
+    street = (address or "").split(",")[0].strip()
+    number = re.match(r"^([0-9]+[A-Za-z]?)\s+", street)
+    if not state or not city or not number:
+        return None
+    cfg = await get_cms_section("nearby_businesses")
+    if cfg.get("map_census_lookup_enabled", True) is False:
+        return None
+    key = "census:" + "|".join((street.casefold(), city.casefold(), state["code"]))
+    cached = _GEOCODE_CACHE.get(key)
+    if cached and time.time() - cached[0] < _GEOCODE_TTL_SECONDS:
+        return cached[1], cached[2]
+    try:
+        response = await get_http_client().get(
+            "https://geocoding.geo.census.gov/geocoder/locations/address",
+            params={"street": street, "city": city, "state": state["code"],
+                    "benchmark": "Public_AR_Current", "format": "json"},
+            timeout=6.0,
+        )
+        response.raise_for_status()
+        matches = response.json().get("result", {}).get("addressMatches", [])
+        points = set()
+        normalize = lambda value: " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
+        abbreviations = {"street": "st", "road": "rd", "avenue": "ave", "boulevard": "blvd",
+                         "drive": "dr", "lane": "ln", "court": "ct", "place": "pl",
+                         "parkway": "pkwy", "highway": "hwy", "north": "n", "south": "s",
+                         "east": "e", "west": "w"}
+        def normalized_street(value):
+            return " ".join(abbreviations.get(token, token) for token in normalize(value).split())
+        for match in matches:
+            parts = match.get("addressComponents") or {}
+            matched_number = re.match(r"^([0-9]+[A-Za-z]?)\s+", match.get("matchedAddress") or "")
+            street_name = normalize(parts.get("streetName") or "")
+            if (normalize(parts.get("city") or "") != normalize(city)
+                    or str(parts.get("state") or "").upper() != state["code"]
+                    or not matched_number or matched_number.group(1).casefold() != number.group(1).casefold()
+                    or not street_name
+                    or normalized_street((match.get("matchedAddress") or "").split(",")[0]) != normalized_street(street)):
+                continue
+            coord = match.get("coordinates") or {}
+            lat, lon = float(coord["y"]), float(coord["x"])
+            if -90 <= lat <= 90 and -180 <= lon <= 180:
+                points.add((lat, lon))
+        if len(points) == 1:
+            lat, lon = points.pop()
+            _cache_put(_GEOCODE_CACHE, key, (time.time(), lat, lon))
+            return lat, lon
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return None
+    return None
+
+
 async def resolve_business_pin(address, city, state, lat=None, lon=None):
     if not address:
         return None, None, None
@@ -113,6 +170,8 @@ async def resolve_business_pin(address, city, state, lat=None, lon=None):
             raise HTTPException(422, "Provide a valid latitude and longitude together.")
         return lat, lon, "pin"
     geo = await geocode_street_address(address, city, state)
+    if not geo:
+        geo = await census_address_coordinates(address, city, state)
     return (geo[0], geo[1], "address") if geo else (None, None, "pending")
 
 

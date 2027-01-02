@@ -4,7 +4,9 @@ import json
 import re
 from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
+from app.core.security import require_auth
 from app.core.http_client import get_http_client
 from app.core.pagination import paginate_items
 from app.services.telemetry_service import (
@@ -236,6 +238,20 @@ async def business_map_context(city: str = Query(..., max_length=120), state: st
     pin = await geocode_street_address(address, city, resolved["code"]) if address else None
     return {"center": {"lat": center[0], "lon": center[1]} if center else None,
             "pin": {"lat": pin[0], "lon": pin[1]} if pin else None}
+
+
+class BusinessGeocodeRequest(BaseModel):
+    city: str = Field(min_length=1, max_length=120)
+    state: str = Field(min_length=1, max_length=60)
+    address: str = Field(min_length=5, max_length=250)
+
+
+@router.post("/business-geocode")
+async def business_geocode(body: BusinessGeocodeRequest, user: dict = Depends(require_auth)):
+    from app.services.nearby_business_service import resolve_business_pin
+
+    lat, lon, precision = await resolve_business_pin(body.address, body.city, body.state)
+    return {"pin": {"lat": lat, "lon": lon} if lat is not None else None, "precision": precision}
 
 
 @router.get("/nearby-businesses")
