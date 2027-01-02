@@ -1081,14 +1081,11 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
             cand_st = parts[1].replace("USA", "").strip()
             if len(cand_st) == 2:
                 state_val = cand_st.upper()
-    if clean_biz_addr:
-        from app.services.nearby_business_service import build_business_map_url, geocode_street_address
-        if biz_lat is None or biz_lon is None:
-            geo = await geocode_street_address(clean_biz_addr, city_val, state_val)
-            if geo:
-                biz_lat, biz_lon = geo
-        if not biz_map_url:
-            biz_map_url = build_business_map_url(clean_biz_addr, biz_lat, biz_lon)
+    from app.services.nearby_business_service import build_business_map_url, resolve_business_pin
+    biz_lat, biz_lon, biz_precision = await resolve_business_pin(
+        clean_biz_addr, city_val, state_val, biz_lat, biz_lon
+    )
+    biz_map_url = build_business_map_url(clean_biz_addr, biz_lat, biz_lon)
 
     new_job.update({
         "id": job_id,
@@ -1100,6 +1097,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
         "business_address": clean_biz_addr,
         "business_lat": biz_lat,
         "business_lon": biz_lon,
+        "business_geo_precision": biz_precision,
         "business_map_url": biz_map_url,
         "status": "active",
         "moderation_status": "approved",
@@ -1136,6 +1134,10 @@ async def admin_update_job(
 
     import re as _re
     update_fields = req.model_dump(exclude_unset=True, exclude_none=True)
+    if "business_address" in req.model_fields_set and req.business_address is None:
+        update_fields["business_address"] = None
+    from app.services.nearby_business_service import business_location_update
+    location_fields = await business_location_update(dict(job), update_fields)
     bind_job_category(update_fields)
     for k, v in update_fields.items():
         if v is not None:
@@ -1150,25 +1152,7 @@ async def admin_update_job(
             if len(cand_st) == 2:
                 job["state"] = cand_st.upper()
 
-    if "business_address" in update_fields:
-        clean_biz_addr = _re.sub(r"\s+", " ", str(update_fields.get("business_address") or "")).strip() or None
-        job["business_address"] = clean_biz_addr
-        if clean_biz_addr:
-            from app.services.nearby_business_service import build_business_map_url, geocode_street_address
-            geo = await geocode_street_address(
-                clean_biz_addr,
-                str(job.get("city") or ""),
-                str(job.get("state") or ""),
-            )
-            if geo:
-                job["business_lat"], job["business_lon"] = geo
-            job["business_map_url"] = build_business_map_url(
-                clean_biz_addr, job.get("business_lat"), job.get("business_lon")
-            )
-        else:
-            job["business_lat"] = None
-            job["business_lon"] = None
-            job["business_map_url"] = None
+    job.update(location_fields)
 
     if update_fields.get("status") == "active":
         job["closure_reason"] = None

@@ -83,58 +83,58 @@ def build_business_map_url(
     lon: Optional[float] = None,
 ) -> Optional[str]:
     clean = re.sub(r"\s+", " ", str(address or "")).strip()
-    if clean:
-        return f"https://www.google.com/maps/search/?api=1&query={quote_plus(clean)}"
     if lat is not None and lon is not None:
-        return f"https://www.google.com/maps/search/?api=1&query={lat},{lon}"
+        return f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}"
+    if clean:
+        return f"https://www.openstreetmap.org/search?query={quote_plus(clean)}"
     return None
 
 
 async def geocode_street_address(
-    address: Optional[str],
-    city: str = "",
-    state_code: str = "",
+    address: Optional[str], city: str = "", state_code: str = "",
 ) -> Optional[Tuple[float, float]]:
-    """Geocode an optional full street address into (lat, lon) via Nominatim with 7-day cache."""
-    clean = re.sub(r"\s+", " ", str(address or "")).strip()
-    if len(clean) < 5:
+    """Resolve only exact local street matches. Never substitute a city center."""
+    from app.routers.locations import resolve_us_state
+    from app.services.osm_local_index import address_coordinates
+
+    state = resolve_us_state(state_code)
+    if not state:
         return None
-    query = clean
-    if city and city.lower() not in clean.lower():
-        query = f"{query}, {city}"
-    if state_code and state_code.lower() not in clean.lower():
-        query = f"{query}, {state_code}"
-    if "usa" not in query.lower():
-        query = f"{query}, USA"
+    return await asyncio.to_thread(address_coordinates, address, city, state["name"])
 
-    cache_key = f"addr:{query.lower()}"
-    now = time.time()
-    cached = _GEOCODE_CACHE.get(cache_key)
-    if cached and (now - cached[0]) < _GEOCODE_TTL_SECONDS:
-        _GEOCODE_CACHE.move_to_end(cache_key)
-        return (cached[1], cached[2])
 
-    try:
-        client = get_http_client()
-        res = await client.get(
-            "https://nominatim.openstreetmap.org/search",
-            params={"q": query, "format": "jsonv2", "limit": 1, "countrycodes": "us"},
-            headers={
-                "Accept": "application/json",
-                "User-Agent": "DesiJobsUSA/1.0 (https://hireadesi.com)",
-            },
-            timeout=3.5,
-        )
-        if res.status_code == 200:
-            rows = res.json()
-            if isinstance(rows, list) and rows:
-                lat = float(rows[0]["lat"])
-                lon = float(rows[0]["lon"])
-                _cache_put(_GEOCODE_CACHE, cache_key, (now, lat, lon))
-                return (lat, lon)
-    except Exception:
-        pass
-    return await geocode_us_city_state(city, state_code)
+async def resolve_business_pin(address, city, state, lat=None, lon=None):
+    if not address:
+        return None, None, None
+    if lat is not None or lon is not None:
+        if (lat is None or lon is None or not math.isfinite(lat) or not math.isfinite(lon)
+                or not -90 <= lat <= 90 or not -180 <= lon <= 180):
+            from fastapi import HTTPException
+            raise HTTPException(422, "Provide a valid latitude and longitude together.")
+        return lat, lon, "pin"
+    geo = await geocode_street_address(address, city, state)
+    return (geo[0], geo[1], "address") if geo else (None, None, "pending")
+
+
+async def business_location_update(previous, fields):
+    """Re-resolve changed addresses without discarding an existing confirmed pin on unrelated edits."""
+    merged = {**previous, **fields}
+    address = re.sub(r"\s+", " ", str(merged.get("business_address") or "")).strip() or None
+    old_address = re.sub(r"\s+", " ", str(previous.get("business_address") or "")).strip() or None
+    location_changed = any(merged.get(k) != previous.get(k) for k in ("city", "location"))
+    pin_supplied = fields.get("business_lat") is not None or fields.get("business_lon") is not None
+    if address == old_address and not location_changed and not pin_supplied:
+        return {}
+    loc = str(merged.get("location") or "")
+    match = re.search(r",\s*([A-Z]{2})\b", loc)
+    state = match.group(1) if match else str(merged.get("state") or "")
+    lat, lon, precision = await resolve_business_pin(
+        address, str(fields.get("city") or (loc.split(",")[0] if "location" in fields else merged.get("city")) or ""), state,
+        fields.get("business_lat") if pin_supplied else None,
+        fields.get("business_lon") if pin_supplied else None,
+    )
+    return {"business_address": address, "business_lat": lat, "business_lon": lon,
+            "business_geo_precision": precision, "business_map_url": build_business_map_url(address, lat, lon)}
 
 
 def _infer_business_type_from_job(job: Dict[str, Any]) -> Tuple[str, str]:
@@ -426,10 +426,8 @@ def attach_openings_and_posters(
     center_lon: Optional[float] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Match nearby businesses + employer-mapped business street addresses to live active Desi Jobs openings."""
-    active_jobs = [
-        j for j in store.jobs.values()
-        if j.get("status") == "active" and j.get("moderation_status", "approved") == "approved"
-    ]
+    from app.routers.categories import public_jobs
+    active_jobs = list(public_jobs())
     active_jobs.sort(
         key=lambda j: str(j.get("created_at") or ""),
         reverse=True,
@@ -456,59 +454,6 @@ def attach_openings_and_posters(
     enriched: List[Dict[str, Any]] = []
     mapped_seen: set = set()
 
-    # Include businesses whose posters entered an optional street address on /post-job
-    for j in active_jobs:
-        addr = str(j.get("business_address") or "").strip()
-        if not addr:
-            continue
-        j_lat = j.get("business_lat")
-        j_lon = j.get("business_lon")
-        j_loc = f"{j.get('city') or ''} {j.get('state') or ''} {j.get('location') or ''} {addr}".lower()
-        in_city = bool(city_low and city_low in j_loc)
-        in_state = bool(state_pat and state_pat.search(j_loc)) if state_pat else False
-
-        dist_mi: Optional[float] = None
-        if center_lat is not None and center_lon is not None and j_lat is not None and j_lon is not None:
-            try:
-                dist_mi = round(_haversine_miles(center_lat, center_lon, float(j_lat), float(j_lon)), 1)
-            except (TypeError, ValueError):
-                dist_mi = None
-
-        within_local_map = (dist_mi is not None and dist_mi <= 30.0) or in_city or in_state or (not city_low and not state_low)
-        if not within_local_map:
-            continue
-
-        b_type, b_label = _infer_business_type_from_job(j)
-        if category_filter and category_filter != "all" and b_type != category_filter:
-            continue
-
-        comp_name = str(j.get("company") or j.get("title") or "Local Business").strip()
-        m_key = f"{comp_name.lower()}|{addr.lower()[:35]}"
-        if m_key in mapped_seen:
-            continue
-        mapped_seen.add(m_key)
-
-        opening_summary = _format_job_opening_summary(j, "mapped_address")
-        enriched.append({
-            "id": f"mapped_{j.get('id')}",
-            "name": comp_name,
-            "brand": comp_name,
-            "category_key": b_type,
-            "category_label": b_label,
-            "address": addr,
-            "city": str(j.get("city") or ""),
-            "state": str(j.get("state") or ""),
-            "phone": "",
-            "lat": float(j_lat) if j_lat is not None else (center_lat or 0.0),
-            "lon": float(j_lon) if j_lon is not None else (center_lon or 0.0),
-            "distance_miles": dist_mi if dist_mi is not None else (0.5 if in_city else 5.0),
-            "map_url": j.get("business_map_url") or build_business_map_url(addr, j_lat, j_lon),
-            "is_mapped_opening": True,
-            "has_opening": True,
-            "openings_count": 1,
-            "openings": [opening_summary],
-        })
-
     for biz in businesses:
         b_type = biz.get("category_key") or "corner_store"
         if category_filter and category_filter != "all" and b_type != category_filter:
@@ -521,22 +466,18 @@ def attach_openings_and_posters(
             jid = str(j.get("id") or "")
             if not jid or jid in seen_job_ids:
                 continue
-            if _business_matches_job_brand(biz, j):
+            if not _business_matches_job_brand(biz, j):
+                continue
+            try:
+                separation = _haversine_miles(float(biz["lat"]), float(biz["lon"]),
+                                              float(j["business_lat"]), float(j["business_lon"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            if j.get("business_geo_precision") in ("address", "pin") and separation <= 0.12:
                 seen_job_ids.add(jid)
                 matched_openings.append(_format_job_opening_summary(j, "exact_business"))
                 if len(matched_openings) >= 2:
                     break
-
-        if not matched_openings:
-            for j in candidate_pool:
-                jid = str(j.get("id") or "")
-                if not jid or jid in seen_job_ids:
-                    continue
-                if _business_matches_job_category(b_type, j):
-                    seen_job_ids.add(jid)
-                    matched_openings.append(_format_job_opening_summary(j, "local_category"))
-                    if len(matched_openings) >= 2:
-                        break
 
         enriched.append({
             **biz,
@@ -559,60 +500,49 @@ def attach_openings_and_posters(
     return (enriched[:max(1, max_results)], local_opening_cards)
 
 
-def get_mapped_opening_businesses(
-    center_lat: Optional[float] = None,
-    center_lon: Optional[float] = None,
-    category_filter: str = "all",
-    max_results: int = 12,
-) -> List[Dict[str, Any]]:
-    """Return active approved jobs that supplied an optional street business_address so they appear on the bottom map/openings strip."""
-    active_jobs = [
-        j for j in store.jobs.values()
-        if j.get("status") == "active"
-        and j.get("moderation_status", "approved") == "approved"
-        and str(j.get("business_address") or "").strip()
-    ]
-    active_jobs.sort(key=lambda j: str(j.get("created_at") or ""), reverse=True)
+def get_mapped_opening_businesses(center_lat=None, center_lon=None, radius_m=8000):
+    """Group approved, precisely located openings by business within the requested radius."""
+    import hashlib
 
-    mapped: List[Dict[str, Any]] = []
-    seen: set = set()
-    for j in active_jobs:
-        addr = str(j.get("business_address") or "").strip()
-        b_type, b_label = _infer_business_type_from_job(j)
-        if category_filter and category_filter != "all" and b_type != category_filter:
+    if center_lat is None or center_lon is None:
+        return []
+    groups = {}
+    from app.routers.categories import public_jobs
+    jobs = sorted(public_jobs(), key=lambda j: str(j.get("created_at") or ""), reverse=True)
+    for job in jobs:
+        if job.get("status") != "active" or job.get("moderation_status", "approved") != "approved":
             continue
-        comp_name = str(j.get("company") or j.get("title") or "Local Business").strip()
-        dk = f"{comp_name.lower()}|{addr.lower()[:35]}"
-        if dk in seen:
+        if job.get("business_geo_precision") not in ("address", "pin"):
             continue
-        seen.add(dk)
-        j_lat = j.get("business_lat")
-        j_lon = j.get("business_lon")
-        dist: Optional[float] = None
-        if center_lat is not None and center_lon is not None and j_lat is not None and j_lon is not None:
-            try:
-                dist = round(_haversine_miles(center_lat, center_lon, float(j_lat), float(j_lon)), 1)
-            except (TypeError, ValueError):
-                dist = None
-        mapped.append({
-            "id": f"mapped_{j.get('id')}",
-            "name": comp_name,
-            "brand": comp_name,
-            "category_key": b_type,
-            "category_label": b_label,
-            "address": addr,
-            "city": str(j.get("city") or ""),
-            "state": str(j.get("state") or ""),
-            "phone": "",
-            "lat": float(j_lat) if j_lat is not None else 0.0,
-            "lon": float(j_lon) if j_lon is not None else 0.0,
-            "distance_miles": dist,
-            "map_url": j.get("business_map_url") or build_business_map_url(addr, j_lat, j_lon),
-            "is_mapped_opening": True,
-            "has_opening": True,
-            "openings_count": 1,
-            "openings": [_format_job_opening_summary(j, "mapped_address")],
-        })
-        if len(mapped) >= max(1, max_results):
-            break
-    return mapped
+        address = str(job.get("business_address") or "").strip()
+        company = str(job.get("company") or "").strip()
+        try:
+            lat, lon = float(job["business_lat"]), float(job["business_lon"])
+            if not address or not company or not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            distance = _haversine_miles(center_lat, center_lon, lat, lon)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if distance * 1609.344 > radius_m:
+            continue
+        label = str(job.get("category") or "Other").strip()
+        category_id = str(job.get("category_id") or hashlib.sha256(label.casefold().encode()).hexdigest()[:12])
+        category_key = "job:" + category_id
+        identity = " ".join((company + "|" + address).casefold().split())
+        if identity not in groups:
+            groups[identity] = {
+                "id": "mapped_" + hashlib.sha256(identity.encode()).hexdigest()[:20],
+                "name": company, "brand": company, "category_key": category_key,
+                "category_label": label, "category_keys": [], "categories": [],
+                "address": address, "city": str(job.get("city") or ""),
+                "state": str(job.get("state") or ""), "lat": lat, "lon": lon,
+                "distance_miles": round(distance, 1), "map_url": build_business_map_url(address, lat, lon),
+                "is_mapped_opening": True, "has_opening": True, "openings": [],
+            }
+        group = groups[identity]
+        if category_key not in group["category_keys"]:
+            group["category_keys"].append(category_key)
+            group["categories"].append({"key": category_key, "label": label})
+        group["openings"].append(_format_job_opening_summary(job, "mapped_address"))
+        group["openings_count"] = len(group["openings"])
+    return sorted(groups.values(), key=lambda item: item["distance_miles"])

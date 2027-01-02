@@ -796,21 +796,14 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
     biz_lat = new_job.get("business_lat")
     biz_lon = new_job.get("business_lon")
     biz_map_url = new_job.get("business_map_url")
-    if clean_biz_addr:
-        from app.services.nearby_business_service import build_business_map_url, geocode_street_address
-
-        if biz_lat is None or biz_lon is None:
-            city_hint = str(new_job.get("city") or "")
-            loc_str = str(new_job.get("location") or "")
-            state_hint = ""
-            m_st = re.search(r",\s*([A-Z]{2})\b", loc_str)
-            if m_st:
-                state_hint = m_st.group(1)
-            geo = await geocode_street_address(clean_biz_addr, city_hint, state_hint)
-            if geo:
-                biz_lat, biz_lon = geo
-        if not biz_map_url:
-            biz_map_url = build_business_map_url(clean_biz_addr, biz_lat, biz_lon)
+    from app.services.nearby_business_service import build_business_map_url, resolve_business_pin
+    loc_str = str(new_job.get("location") or "")
+    state_match = re.search(r",\s*([A-Z]{2})\b", loc_str)
+    biz_lat, biz_lon, biz_precision = await resolve_business_pin(
+        clean_biz_addr, str(new_job.get("city") or ""), state_match.group(1) if state_match else "",
+        biz_lat, biz_lon,
+    )
+    biz_map_url = build_business_map_url(clean_biz_addr, biz_lat, biz_lon)
 
     new_job.update({
         "title": clean_title,
@@ -819,6 +812,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
         "business_address": clean_biz_addr,
         "business_lat": biz_lat,
         "business_lon": biz_lon,
+        "business_geo_precision": biz_precision,
         "business_map_url": biz_map_url,
         "id": job_id,
         "employer_id": user_id,
@@ -853,6 +847,10 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
         raise HTTPException(status_code=403, detail="You do not have permission to modify this job")
 
     update_fields = req.model_dump(exclude_unset=True, exclude_none=True)
+    if "business_address" in req.model_fields_set and req.business_address is None:
+        update_fields["business_address"] = None
+    from app.services.nearby_business_service import business_location_update
+    location_fields = await business_location_update(dict(job), update_fields)
     bind_job_category(update_fields)
     if not is_admin:
         update_fields.pop("moderation_status", None)
@@ -861,26 +859,7 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
         if v is not None:
             job[k] = v
 
-    if "business_address" in update_fields:
-        clean_biz_addr = re.sub(r"\s+", " ", str(update_fields.get("business_address") or "")).strip() or None
-        job["business_address"] = clean_biz_addr
-        if clean_biz_addr:
-            from app.services.nearby_business_service import build_business_map_url, geocode_street_address
-
-            city_hint = str(job.get("city") or "")
-            loc_str = str(job.get("location") or "")
-            m_st = re.search(r",\s*([A-Z]{2})\b", loc_str)
-            state_hint = m_st.group(1) if m_st else ""
-            geo = await geocode_street_address(clean_biz_addr, city_hint, state_hint)
-            if geo:
-                job["business_lat"], job["business_lon"] = geo
-            job["business_map_url"] = build_business_map_url(
-                clean_biz_addr, job.get("business_lat"), job.get("business_lon")
-            )
-        else:
-            job["business_lat"] = None
-            job["business_lon"] = None
-            job["business_map_url"] = None
+    job.update(location_fields)
 
     if update_fields.get("status") == "active":
         job["closure_reason"] = None

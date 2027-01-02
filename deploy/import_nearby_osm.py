@@ -16,23 +16,29 @@ import urllib.request
 INDEX = "https://download.geofabrik.de/north-america/us/index.html"
 PATTERN = re.compile(r'https://download\.geofabrik\.de/north-america/us/([a-z-]+)/\1-latest\.osm\.pbf')
 FILTERS = (
-    "nwr/amenity=fuel", "nwr/amenity=fast_food,cafe,restaurant",
-    "nwr/shop=convenience,supermarket,grocery,beverages,alcohol,tobacco,variety_store,kiosk",
-    "nwr/tourism=hotel,motel", "n/place=city,town,village,hamlet,suburb",
+    "nwr/shop", "nwr/craft", "nwr/office",
+    "nwr/amenity=fuel,fast_food,cafe,restaurant,bar,pub,marketplace",
+    "nwr/tourism=hotel,motel,guest_house,hostel",
+    "n/place=city,town,village,hamlet,suburb",
 )
 
 
 def category(tags):
+    # Keep existing filter keys compatible with older state indexes.
     if tags.get("amenity") == "fuel":
         return "gas_station", "Gas Station"
     if tags.get("tourism") in ("hotel", "motel"):
         return "hotel", "Hotel / Motel"
-    if tags.get("shop") in ("convenience", "supermarket", "grocery", "beverages", "alcohol", "tobacco", "variety_store", "kiosk"):
-        return "corner_store", "Corner Store / Market"
+    if tags.get("shop") in ("convenience", "supermarket", "grocery", "variety_store", "kiosk"):
+        return "corner_store", "Store / Market"
     if tags.get("amenity") in ("fast_food", "cafe", "restaurant") and re.search(
         r"\b(subway|dunkin)\b", str(tags.get("brand", "")) + " " + str(tags.get("name", "")), re.I
     ):
         return "subway_dunkin", "Food / Cafe / QSR"
+    for key in ("shop", "craft", "office", "amenity", "tourism"):
+        value = str(tags.get(key) or "").strip()
+        if value and value not in ("yes", "no"):
+            return "osm:" + key + ":" + value, value.replace("_", " ").title()
     return None
 
 
@@ -48,11 +54,11 @@ def center(coords):
     return [point for part in coords for point in center(part)]
 
 
-def import_state(state, url, root):
+def import_state(state, url, root, rebuild=False):
     with request(url, "HEAD") as response:
         version = response.headers.get("Last-Modified", "") + "|" + response.headers.get("ETag", "")
     target = root / (state + ".sqlite")
-    if target.exists() and target.with_suffix(".version").exists() and version != "|" and target.with_suffix(".version").read_text() == version:
+    if not rebuild and target.exists() and target.with_suffix(".version").exists() and version != "|" and target.with_suffix(".version").read_text() == version:
         return
     with tempfile.TemporaryDirectory(dir=root) as temp:
         temp = Path(temp)
@@ -66,6 +72,7 @@ def import_state(state, url, root):
                 CREATE TABLE places (id TEXT PRIMARY KEY, name TEXT, category TEXT, label TEXT,
                     lat REAL, lon REAL, address TEXT);
                 CREATE INDEX places_location ON places(lat, lon);
+                CREATE INDEX places_address ON places(address COLLATE NOCASE);
                 CREATE TABLE cities (name TEXT, lat REAL, lon REAL);
                 CREATE INDEX city_name ON cities(name COLLATE NOCASE);
             """)
@@ -121,6 +128,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--directory", default="/opt/desi-jobs-data/nearby")
     parser.add_argument("--state")
+    parser.add_argument("--rebuild", action="store_true", help="Rebuild even if the upstream extract is unchanged")
     args = parser.parse_args()
     root = Path(args.directory)
     root.mkdir(parents=True, exist_ok=True)
@@ -135,7 +143,7 @@ def main():
     failed = []
     for state in states:
         try:
-            import_state(state, f"https://download.geofabrik.de/north-america/us/{state}/{state}-latest.osm.pbf", root)
+            import_state(state, f"https://download.geofabrik.de/north-america/us/{state}/{state}-latest.osm.pbf", root, args.rebuild)
         except Exception:
             logging.exception("Import failed for %s", state)
             failed.append(state)
