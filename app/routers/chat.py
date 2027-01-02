@@ -186,6 +186,7 @@ def _serialize_conversation(conv: Dict[str, Any], viewer_id: str) -> Dict[str, A
         "last_message": conv.get("last_message") or "",
         "last_message_at": conv.get("last_message_at") or conv.get("created_at"),
         "unread_count": int(unread_map.get(viewer_id, 0)),
+        "starred": viewer_id in (conv.get("starred_by") or []),
         "created_at": conv.get("created_at"),
     }
 
@@ -373,6 +374,8 @@ async def start_or_get_conversation(
 async def list_my_conversations(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=100),
+    q: str = Query("", max_length=200),
+    scope: str = Query("all", pattern="^(all|unread|starred|jobs)$"),
     user: dict = Depends(require_auth),
 ):
     user_id = str(user.get("sub") or "")
@@ -382,6 +385,20 @@ async def list_my_conversations(
     ]
     mine.sort(key=lambda c: str(c.get("last_message_at") or c.get("created_at") or ""), reverse=True)
     total_unread = sum(int((c.get("unread") or {}).get(user_id, 0)) for c in mine)
+    if scope == "unread":
+        mine = [c for c in mine if int((c.get("unread") or {}).get(user_id, 0)) > 0]
+    elif scope == "starred":
+        mine = [c for c in mine if user_id in (c.get("starred_by") or [])]
+    elif scope == "jobs":
+        mine = [c for c in mine if c.get("job_id")]
+    needle = q.strip().casefold()
+    if needle:
+        def matches(c: Dict[str, Any]) -> bool:
+            other = next((p for p in c.get("participants", []) if p != user_id), "")
+            fields = [store.users.get(other, {}).get("name"), c.get("job_title"),
+                      c.get("company"), c.get("last_message")]
+            return any(needle in str(value or "").casefold() for value in fields)
+        mine = [c for c in mine if matches(c)]
     paged_convs, meta = paginate_items(mine, page, limit)
     serialized = [_serialize_conversation(c, user_id) for c in paged_convs]
     return {"conversations": serialized, "unread_total": total_unread, "chat_quota": get_chat_quota_status(user_id), **meta}
@@ -396,6 +413,30 @@ async def get_chat_unread_count(user: dict = Depends(require_auth)):
         if user_id in (c.get("participants") or []) and _conversation_has_valid_participants(c)
     )
     return {"unread_total": total}
+
+
+class ConversationStarRequest(BaseModel):
+    starred: bool
+
+
+@router.put("/conversations/{conv_id}/star")
+async def star_conversation(
+    conv_id: str, req: ConversationStarRequest, user: dict = Depends(require_auth)
+):
+    user_id = str(user.get("sub") or "")
+    conv = store.conversations.get(conv_id)
+    if not conv or not _conversation_has_valid_participants(conv):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if user_id not in (conv.get("participants") or []):
+        raise HTTPException(status_code=403, detail="Unauthorized to update this conversation")
+    starred = set(conv.get("starred_by") or [])
+    if req.starred:
+        starred.add(user_id)
+    else:
+        starred.discard(user_id)
+    conv["starred_by"] = sorted(starred)
+    store.save_state()
+    return {"conversation": _serialize_conversation(conv, user_id)}
 
 
 @router.get("/conversations/{conv_id}/messages")
