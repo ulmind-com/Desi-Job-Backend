@@ -1,3 +1,4 @@
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
@@ -84,7 +85,28 @@ async def get_my_notifications(
     notifs = [n for n in store.notifications.values() if n["user_id"] == user_id]
     notifs.sort(key=lambda x: x["created_at"], reverse=True)
     paged, meta = paginate_items(notifs, page, limit)
-    return {"items": paged, **meta}
+    names = set()
+    for account in store.users.values():
+        for key in ("name", "full_name", "company", "company_name"):
+            value = account.get(key)
+            if isinstance(value, str) and len(value.strip()) >= 3:
+                names.add(value.strip())
+    for job in store.jobs.values():
+        value = job.get("company")
+        if isinstance(value, str) and len(value.strip()) >= 3:
+            names.add(value.strip())
+
+    items = []
+    for notification in paged:
+        text = f"{notification.get('title') or ''}\n{notification.get('message') or ''}"
+        folded = text.casefold()
+        matches = [
+            name for name in names
+            if name.casefold() in folded
+            and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.IGNORECASE)
+        ]
+        items.append({**notification, "emphasis_names": sorted(matches, key=len, reverse=True)})
+    return {"items": items, **meta}
 
 @router.get("/unread-count")
 async def get_unread_count(user: dict = Depends(require_auth)):

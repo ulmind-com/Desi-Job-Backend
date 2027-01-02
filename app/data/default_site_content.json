@@ -429,6 +429,7 @@
     "normalize_job_text": true,
     "remove_repeated_job_title": true,
     "job_font_family": "jakarta",
+    "job_body_font_family": "poppins",
     "job_title_size_px": 24,
     "job_heading_size_px": 17,
     "job_body_size_px": 15,

@@ -221,8 +221,9 @@ def _merged(section: str) -> Any:
         for key in ("normalize_job_text", "remove_repeated_job_title"):
             if not isinstance(data[key], bool):
                 data[key] = default_val[key]
-        if data["job_font_family"] not in ("jakarta", "poppins", "system"):
-            data["job_font_family"] = default_val["job_font_family"]
+        for key in ("job_font_family", "job_body_font_family"):
+            if data[key] not in ("jakarta", "poppins", "system"):
+                data[key] = default_val[key]
     elif section == "post_job" and isinstance(data, dict):
         mon = getattr(store, "monetization_config", None) or {}
         if mon.get("job_post_cooldown_minutes") is not None:
