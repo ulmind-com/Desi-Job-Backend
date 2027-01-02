@@ -13,6 +13,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -102,6 +103,28 @@ async def _ensure_loaded() -> None:
         auth_ov["logout_redirect_default_v1"] = True
         cache.sections["auth_signup"] = auth_ov
         await _persist("auth_signup")
+
+    # Adopt the compact jobs layout for installations still using the original
+    # full-width defaults. Preserve individually customized values.
+    jobs_ov = cache.sections.get("jobs_search")
+    if isinstance(jobs_ov, dict) and not jobs_ov.get("compact_layout_migrated_v1"):
+        if jobs_ov.get("max_container_px", 0) == 0:
+            legacy = {
+                "max_container_px": 0,
+                "side_gutter_px": 4,
+                "left_pane_width_pct": 32,
+                "show_list_thumbnails": False,
+                "job_title_size_px": 24,
+                "job_heading_size_px": 17,
+                "job_body_size_px": 15,
+                "job_body_line_height": 1.65,
+                "job_body_font_family": "poppins",
+            }
+            for key, old_value in legacy.items():
+                if key in jobs_ov and jobs_ov[key] == old_value:
+                    jobs_ov[key] = DEFAULTS["jobs_search"][key]
+            jobs_ov["compact_layout_migrated_v1"] = True
+            await _persist("jobs_search")
 
 
 async def get_cms_section(section: str) -> Dict[str, Any]:
@@ -213,6 +236,13 @@ def _merged(section: str) -> Any:
             ("job_heading_size_px", 15, 22),
             ("job_body_size_px", 14, 19),
             ("job_body_line_height", 1.4, 2.0),
+            ("max_container_px", 0, 2000),
+            ("side_gutter_px", 0, 40),
+            ("left_pane_width_pct", 24, 50),
+            ("job_result_padding_y_px", 6, 28),
+            ("job_result_padding_x_px", 8, 32),
+            ("job_detail_padding_px", 12, 40),
+            ("job_match_padding_px", 8, 32),
         ):
             try:
                 data[key] = min(high, max(low, float(data[key])))
@@ -224,6 +254,10 @@ def _merged(section: str) -> Any:
         for key in ("job_font_family", "job_body_font_family"):
             if data[key] not in ("jakarta", "poppins", "system"):
                 data[key] = default_val[key]
+        if not isinstance(data["job_list_link_color"], str) or not re.fullmatch(
+            r"#[0-9a-fA-F]{6}", data["job_list_link_color"]
+        ):
+            data["job_list_link_color"] = default_val["job_list_link_color"]
     elif section == "post_job" and isinstance(data, dict):
         mon = getattr(store, "monetization_config", None) or {}
         if mon.get("job_post_cooldown_minutes") is not None:
