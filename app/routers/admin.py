@@ -8,6 +8,7 @@ from fastapi import APIRouter, Body, HTTPException, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, EmailStr
 from app.core.cache_gateway import gateway_cache, rate_limiter
+from app.core.database import db_manager
 from app.routers.categories import bind_job_category, sync_store_categories_to_cms
 from app.core.media import slim_media_ref
 from app.core.pagination import paginate_items
@@ -896,30 +897,60 @@ async def admin_update_user(
 
 @router.delete("/users/{user_id}")
 async def admin_delete_user(user_id: str, admin: dict = Depends(require_admin)):
+    pending = store.pending_user_deletions.get(user_id)
     user = store.users.get(user_id)
-    if not user:
+    if not user and not pending:
         raise HTTPException(status_code=404, detail="User not found")
-    if user.get("role") in ["admin", "super_admin"]:
+    if user and user.get("role") in ["admin", "super_admin"]:
         raise HTTPException(status_code=400, detail="Cannot delete Super Admin account")
+    if not db_manager.is_connected or db_manager.db is None:
+        raise HTTPException(status_code=503, detail="Database unavailable. Retry deletion when it is connected.")
 
-    email = user.get("email", user_id)
-    cascade = store.purge_user_cascade(user_id)
-    store.audit_logs.append({
-        "id": f"log_{uuid.uuid4().hex[:8]}",
-        "admin_email": admin.get("email"),
-        "action": "USER_DELETED_ADMIN",
-        "resource_type": "USER",
-        "resource_id": user_id,
-        "details": (
-            f"Deleted user account: {email} "
-            f"(removed {cascade['deleted_conversations']} chats, "
-            f"{cascade['deleted_messages']} messages, "
-            f"{cascade['deleted_applications']} applications, "
-            f"{cascade['deleted_resumes']} resumes)"
-        ),
-        "timestamp": datetime.now(timezone.utc),
-    })
+    if not pending:
+        affected = {
+            cid: list(conv.get("participants") or [])
+            for cid, conv in store.conversations.items()
+            if user_id in (conv.get("participants") or [])
+            or any(str(m.get("sender_id") or "") == user_id for m in store.chat_messages.get(cid, []))
+        }
+        email = user.get("email", user_id)
+        cascade = store.purge_user_cascade(user_id)
+        pending = {"cascade": cascade, "conversations": affected}
+        store.pending_user_deletions[user_id] = pending
+        store.audit_logs.append({
+            "id": f"log_{uuid.uuid4().hex[:8]}",
+            "admin_email": admin.get("email"),
+            "action": "USER_DELETED_ADMIN",
+            "resource_type": "USER",
+            "resource_id": user_id,
+            "details": (
+                f"Deleted user account: {email} "
+                f"(removed {cascade['deleted_conversations']} chats, "
+                f"{cascade['deleted_messages']} messages, "
+                f"{cascade['deleted_applications']} applications, "
+                f"{cascade['deleted_resumes']} resumes)"
+            ),
+            "timestamp": datetime.now(timezone.utc),
+        })
+    try:
+        await store.persist_user_deletion()
+    except Exception:
+        store.save_state(immediate=True, scope="all")
+        raise HTTPException(
+            status_code=503,
+            detail="Deletion could not be fully confirmed. Retry this user deletion.",
+        )
+    store.pending_user_deletions.pop(user_id, None)
     store.save_state(immediate=True, scope="all")
+
+    from app.routers.chat import manager
+    await manager.close_user(user_id)
+    for cid, participants in pending["conversations"].items():
+        for participant in participants:
+            if participant != user_id:
+                await manager.send_to_user(participant, {"type": "conversation_deleted", "conversation_id": cid})
+        await manager.broadcast_to_admins({"type": "admin_chat_deleted", "conversation_id": cid})
+    cascade = pending["cascade"]
     return {"message": "User and all chat history deleted successfully", **cascade}
 
 

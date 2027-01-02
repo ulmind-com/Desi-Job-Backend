@@ -600,6 +600,8 @@ def validate_and_touch_session(
     now = _now()
     user_id = payload.get("sub")
     user = store.users.get(user_id) if user_id else None
+    if user is None:
+        return False, "This account no longer exists. Please sign in again."
     if user and not user.get("is_active", True):
         return False, "Account suspended by administrator."
 

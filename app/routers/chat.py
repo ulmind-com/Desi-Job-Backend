@@ -58,6 +58,14 @@ class ChatConnectionManager:
     def has_active_connection(self, user_id: str) -> bool:
         return bool(self.active.get(user_id))
 
+    async def close_user(self, user_id: str) -> None:
+        for websocket in list(self.active.get(user_id) or []):
+            try:
+                await websocket.close(code=4401)
+            except Exception:
+                pass
+            self.disconnect(user_id, websocket)
+
     async def send_to_user(self, user_id: str, payload: Dict[str, Any]) -> None:
         conns = list(self.active.get(user_id) or [])
         if not conns:
@@ -429,7 +437,7 @@ async def send_chat_message(
 ):
     user_id = str(user.get("sub") or "")
     conv = store.conversations.get(conv_id)
-    if not conv:
+    if not conv or not _conversation_has_valid_participants(conv) or user_id not in store.users:
         raise HTTPException(status_code=404, detail="Conversation not found")
     participants = conv.get("participants") or []
     if user_id not in participants:
@@ -627,7 +635,7 @@ async def admin_get_conversation_messages(
     admin: dict = Depends(require_admin),
 ):
     conv = store.conversations.get(conv_id)
-    if not conv:
+    if not conv or not _conversation_has_valid_participants(conv):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     raw_msgs = store.chat_messages.get(conv_id, [])
@@ -647,7 +655,7 @@ async def admin_send_intervention_message(
     admin: dict = Depends(require_admin),
 ):
     conv = store.conversations.get(conv_id)
-    if not conv:
+    if not conv or not _conversation_has_valid_participants(conv):
         raise HTTPException(status_code=404, detail="Conversation not found")
 
     text = req.text.strip()

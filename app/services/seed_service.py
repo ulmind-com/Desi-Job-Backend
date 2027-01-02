@@ -374,6 +374,9 @@ class InMemoryStore:
         self._telemetry_dirty: bool = False
         self._core_sync_task: Optional[asyncio.Task] = None
         self._telemetry_sync_task: Optional[asyncio.Task] = None
+        self._core_write_lock = asyncio.Lock()
+        self._file_write_lock = asyncio.Lock()
+        self.pending_user_deletions: Dict[str, Dict[str, Any]] = {}
         self._closing: bool = False
         self.catalog_version: int = 1
 
@@ -691,7 +694,13 @@ class InMemoryStore:
         orphan_conv_ids = []
         for cid, conv in self.conversations.items():
             parts = [str(pid) for pid in (conv.get("participants") or []) if pid]
-            if not parts or any(pid not in valid_uids for pid in parts):
+            messages = self.chat_messages.get(cid) or []
+            has_deleted_sender = any(
+                not m.get("is_admin") and m.get("sender_id")
+                and str(m["sender_id"]) not in valid_uids
+                for m in messages
+            )
+            if not parts or any(pid not in valid_uids for pid in parts) or has_deleted_sender:
                 orphan_conv_ids.append(cid)
 
         for cid in orphan_conv_ids:
@@ -735,20 +744,16 @@ class InMemoryStore:
 
         removed_convs = 0
         removed_msgs = 0
-        for cid in list(self.conversations.keys()):
+        for cid in set(self.conversations) | set(self.chat_messages):
             conv = self.conversations.get(cid) or {}
             parts = [str(p) for p in (conv.get("participants") or []) if p]
-            if uid in parts or any(p not in self.users for p in parts):
+            msgs = self.chat_messages.get(cid) or []
+            if (not parts or uid in parts or any(p not in self.users for p in parts)
+                    or any(str(m.get("sender_id") or "") == uid for m in msgs)):
                 self.conversations.pop(cid, None)
                 removed_msgs += len(self.chat_messages.pop(cid, []) or [])
-                removed_convs += 1
-
-        for cid, msgs in list(self.chat_messages.items()):
-            before = len(msgs or [])
-            kept = [m for m in (msgs or []) if str(m.get("sender_id") or "") != uid]
-            if len(kept) != before:
-                self.chat_messages[cid] = kept
-                removed_msgs += before - len(kept)
+                if conv:
+                    removed_convs += 1
 
         for other in self.users.values():
             chq = other.get("chat_quota")
@@ -793,7 +798,7 @@ class InMemoryStore:
             "deleted_applications": removed_apps,
         }
 
-    def _write_state_file(self, payload: Dict[str, Any]) -> None:
+    def _write_state_file(self, payload: Dict[str, Any], strict: bool = False) -> None:
         try:
             STORE_FILE_PATH.parent.mkdir(parents=True, exist_ok=True)
             tmp = STORE_FILE_PATH.with_suffix(".tmp")
@@ -801,6 +806,14 @@ class InMemoryStore:
             tmp.replace(STORE_FILE_PATH)
         except Exception as e:
             logger.warning(f"Could not write {STORE_FILE_PATH}: {e}")
+            if strict:
+                raise
+
+    async def _persist_state_file(self, strict: bool = False) -> None:
+        async with self._file_write_lock:
+            snapshot = self.export_state()
+            await asyncio.to_thread(self._write_state_file, snapshot, strict)
+            self._last_file_save_ts = time.monotonic()
 
     async def _coalesced_channel_sync(self, channel: str, delay_seconds: float = 0.0) -> None:
         dirty_attr = "_core_dirty" if channel == "core" else "_telemetry_dirty"
@@ -811,9 +824,7 @@ class InMemoryStore:
             while getattr(self, dirty_attr):
                 setattr(self, dirty_attr, False)
                 if (time.monotonic() - self._last_file_save_ts) >= 30.0 or channel == "core":
-                    snapshot = self.export_state()
-                    await asyncio.to_thread(self._write_state_file, snapshot)
-                    self._last_file_save_ts = time.monotonic()
+                    await self._persist_state_file()
                 await self.save_to_mongo(scope=channel)
         finally:
             setattr(self, task_attr, None)
@@ -852,7 +863,7 @@ class InMemoryStore:
         self._core_dirty = False
         self._telemetry_dirty = False
         if flush_core or flush_tel:
-            self._write_state_file(self.export_state())
+            await self._persist_state_file()
             scope = "all" if (flush_core and flush_tel) else ("core" if flush_core else "telemetry")
             await self.save_to_mongo(scope=scope)
 
@@ -904,18 +915,25 @@ class InMemoryStore:
             logger.warning(f"Could not read {STORE_FILE_PATH}: {e}")
             return False
 
-    async def save_to_mongo(self, payload: Optional[Dict[str, Any]] = None, scope: str = "all") -> None:
+    async def save_to_mongo(
+        self, payload: Optional[Dict[str, Any]] = None, scope: str = "all", strict: bool = False
+    ) -> None:
         if not db_manager.is_connected or db_manager.db is None:
+            if strict:
+                raise RuntimeError("MongoDB is unavailable")
             return
         now_iso = datetime.now(timezone.utc).isoformat()
         try:
             if scope in ("core", "all"):
-                core_doc = payload if (payload is not None and scope == "core") else self.export_core_state()
-                await db_manager.db.app_state.replace_one(
-                    {"_id": "primary"},
-                    {"_id": "primary", "state": core_doc, "updated_at": now_iso},
-                    upsert=True,
-                )
+                # Serialize writes and capture the snapshot after acquiring the lock.
+                # A delayed background write must never restore a deleted chat.
+                async with self._core_write_lock:
+                    core_doc = payload if (payload is not None and scope == "core") else self.export_core_state()
+                    await db_manager.db.app_state.replace_one(
+                        {"_id": "primary"},
+                        {"_id": "primary", "state": core_doc, "updated_at": now_iso},
+                        upsert=True,
+                    )
             if scope in ("telemetry", "all"):
                 tel_doc = payload if (payload is not None and scope == "telemetry") else self.export_telemetry_state()
                 await db_manager.db.app_state.replace_one(
@@ -925,6 +943,13 @@ class InMemoryStore:
                 )
         except Exception as e:
             logger.warning(f"Failed saving store state ({scope}) to MongoDB: {e}")
+            if strict:
+                raise
+
+    async def persist_user_deletion(self) -> None:
+        """Confirm the primary database write and refresh the local recovery snapshot."""
+        await self.save_to_mongo(scope="core", strict=True)
+        await self._persist_state_file(strict=True)
 
     async def load_from_mongo(self) -> None:
         self._closing = False
