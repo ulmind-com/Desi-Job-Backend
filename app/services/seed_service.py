@@ -756,6 +756,13 @@ class InMemoryStore:
                     removed_convs += 1
 
         for other in self.users.values():
+            endorsements = other.get("skill_endorsements")
+            if isinstance(endorsements, dict):
+                other["skill_endorsements"] = {skill: [id_ for id_ in ids if id_ != uid]
+                                              for skill, ids in endorsements.items()}
+            recs = other.get("profile_recommendations")
+            if isinstance(recs, list):
+                other["profile_recommendations"] = [r for r in recs if r.get("author_id") != uid]
             chq = other.get("chat_quota")
             if isinstance(chq, dict) and isinstance(chq.get("unlocked_partner_ids"), list) and uid in chq["unlocked_partner_ids"]:
                 chq["unlocked_partner_ids"] = [p for p in chq["unlocked_partner_ids"] if p != uid]

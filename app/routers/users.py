@@ -22,6 +22,7 @@ from app.services.quota_service import (
 )
 from app.services.seed_service import store
 from app.services.profile_sections import CATALOG, profile_sections, validate_entries
+from app.services.profile_community import community_view, persist_change, new_recommendation, notify_recommendation
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -128,6 +129,10 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
         update_data["social_links"] = cleaned_links
 
     previous = user.copy()
+    if "skills" in update_data and isinstance(update_data["skills"], list):
+        active_skills = set(update_data["skills"])
+        if isinstance(user.get("skill_endorsements"), dict):
+            user["skill_endorsements"] = {k: v for k, v in user["skill_endorsements"].items() if k in active_skills}
     for k, v in update_data.items():
         if v is not None or k in ("phone", "preferred_location", "banner_url", "avatar_url", "pronouns", "current_company", "education_label"):
             user[k] = v
@@ -180,6 +185,107 @@ async def update_profile_section(section_key: str, req: ProfileSectionUpdate,
         raise HTTPException(status_code=503, detail="Could not save profile changes. Please try again.")
     store.save_state()
     return {"section": section_key, "entries": entries}
+
+
+class EndorsementRequest(BaseModel):
+    skill: str
+    endorsed: bool
+
+
+class RecommendationRequest(BaseModel):
+    text: str
+
+
+class RecommendationStatusRequest(BaseModel):
+    status: str
+
+
+def _community_target(user_id):
+    target = store.users.get(user_id)
+    if not target or not target.get("is_active", True):
+        raise HTTPException(status_code=404, detail="User not found")
+    return target
+
+
+@router.get("/{user_id}/profile-community")
+async def get_profile_community(user_id: str, viewer: dict = Depends(get_current_user_payload)):
+    return community_view(_community_target(user_id), str(viewer.get("sub") or ""))
+
+
+@router.put("/{user_id}/skill-endorsement")
+async def set_skill_endorsement(user_id: str, req: EndorsementRequest,
+                                viewer: dict = Depends(get_current_user_payload)):
+    viewer_id = str(viewer.get("sub") or "")
+    target = _community_target(user_id)
+    _community_target(viewer_id)
+    if viewer_id == user_id:
+        raise HTTPException(status_code=400, detail="You cannot endorse your own skills")
+    if req.skill not in (target.get("skills") or []):
+        raise HTTPException(status_code=404, detail="Skill not found")
+    endorsements = {k: list(v) for k, v in (target.get("skill_endorsements") or {}).items()}
+    ids = set(endorsements.get(req.skill, []))
+    if req.endorsed:
+        ids.add(viewer_id)
+    else:
+        ids.discard(viewer_id)
+    endorsements[req.skill] = sorted(ids)
+    await persist_change(target, "skill_endorsements", endorsements)
+    return community_view(target, viewer_id)
+
+
+@router.put("/{user_id}/recommendation")
+async def write_recommendation(user_id: str, req: RecommendationRequest,
+                               viewer: dict = Depends(get_current_user_payload)):
+    viewer_id = str(viewer.get("sub") or "")
+    target = _community_target(user_id)
+    _community_target(viewer_id)
+    if viewer_id == user_id:
+        raise HTTPException(status_code=400, detail="You cannot recommend yourself")
+    text = req.text.strip()
+    if not 20 <= len(text) <= 5000:
+        raise HTTPException(status_code=400, detail="Recommendation must be between 20 and 5000 characters")
+    recs = [dict(r) for r in target.get("profile_recommendations") or []]
+    existing = next((r for r in recs if r["author_id"] == viewer_id), None)
+    if existing:
+        existing.update(text=text, status="pending", updated_at=datetime.now(timezone.utc).isoformat())
+    else:
+        recs.append(new_recommendation(viewer_id, text))
+    await persist_change(target, "profile_recommendations", recs)
+    notify_recommendation(user_id, viewer_id)
+    return community_view(target, viewer_id)
+
+
+@router.patch("/{user_id}/recommendations/{recommendation_id}")
+async def review_recommendation(user_id: str, recommendation_id: str, req: RecommendationStatusRequest,
+                                viewer: dict = Depends(get_current_user_payload)):
+    viewer_id = str(viewer.get("sub") or "")
+    target = _community_target(user_id)
+    if viewer_id != user_id:
+        raise HTTPException(status_code=403, detail="Only the recipient can review recommendations")
+    if req.status not in ("visible", "hidden"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+    recs = [dict(r) for r in target.get("profile_recommendations") or []]
+    rec = next((r for r in recs if r["id"] == recommendation_id), None)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recommendation not found")
+    rec["status"] = req.status
+    await persist_change(target, "profile_recommendations", recs)
+    return community_view(target, viewer_id)
+
+
+@router.delete("/{user_id}/recommendations/{recommendation_id}")
+async def delete_recommendation(user_id: str, recommendation_id: str,
+                                viewer: dict = Depends(get_current_user_payload)):
+    viewer_id = str(viewer.get("sub") or "")
+    target = _community_target(user_id)
+    recs = target.get("profile_recommendations") or []
+    rec = next((r for r in recs if r["id"] == recommendation_id), None)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Recommendation not found")
+    if viewer_id not in (user_id, rec["author_id"]):
+        raise HTTPException(status_code=403, detail="You cannot delete this recommendation")
+    await persist_change(target, "profile_recommendations", [r for r in recs if r["id"] != recommendation_id])
+    return community_view(target, viewer_id)
 
 
 @router.get("/candidates")
