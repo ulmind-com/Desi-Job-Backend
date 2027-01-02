@@ -200,7 +200,8 @@ async def suggestions(kind: Literal["recommended", "local"] = "recommended",
     local_rows = [row for row in ranked if row[2]]
     other_rows = [row for row in ranked if not row[2]]
     if len(local_rows) > 1 and other_rows:
-        featured_rows = [row for row in ranked if not row[2] or row in local_rows[:max(1, len(local_rows) - 8)]][:8]
+        eligible_local = {row[1] for row in local_rows[:max(1, len(local_rows) - 8)]}
+        featured_rows = [row for row in ranked if not row[2] or row[1] in eligible_local][:8]
         featured_ids = {row[1] for row in featured_rows}
         ranked = featured_rows + [row for row in ranked if row[1] not in featured_ids]
     featured = {row[1] for row in ranked[:8]}
