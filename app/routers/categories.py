@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, HTTPException, Depends, Query, Request, Response
 from app.schemas.category import CategoryCreate, CategoryUpdate
+from app.services.job_visuals import style_choices
 from app.core.cache_gateway import gateway_cache
 from app.core.timezone_utils import parse_dt_utc
 from app.services.quota_service import get_monetization_config
@@ -211,6 +212,16 @@ async def sync_store_categories_to_cms() -> dict[str, int]:
     }
 
 
+@router.get("/visual-styles")
+async def get_visual_styles():
+    return style_choices()
+
+
+def validate_visual_style(value):
+    if value and value not in {s["key"] for s in style_choices()}:
+        raise HTTPException(status_code=422, detail="Unknown visual style.")
+
+
 @router.get("")
 async def list_categories(
     request: Request,
@@ -253,6 +264,7 @@ async def list_categories(
 
 @router.post("")
 async def create_category(req: CategoryCreate, admin: dict = Depends(require_admin)):
+    validate_visual_style(req.visual_style_key)
     clean_slug = _normalize_slug(req.slug or req.name)
     validate_category(req.name, clean_slug)
     cat_id = f"cat_{clean_slug}"
@@ -265,6 +277,7 @@ async def create_category(req: CategoryCreate, admin: dict = Depends(require_adm
         "name": req.name.strip(),
         "slug": clean_slug,
         "icon": req.icon or "Briefcase",
+        "visual_style_key": req.visual_style_key,
         "photo": req.photo or "",
         "description": req.description,
         "is_active": req.is_active,
@@ -286,6 +299,7 @@ async def update_category(category_id: str, req: CategoryUpdate, admin: dict = D
 
     old_name = str(cat.get("name") or "").strip()
     data = req.model_dump(exclude_unset=True, exclude_none=True)
+    validate_visual_style(data.get("visual_style_key"))
     name = data.get("name", old_name).strip()
     slug = _normalize_slug(data.get("slug") or cat.get("slug") or name)
     validate_category(name, slug, category_id)

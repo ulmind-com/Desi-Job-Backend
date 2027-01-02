@@ -27,6 +27,7 @@ from app.services.semantic_search import (
 )
 from app.services.quota_service import access_job_for_user, get_monetization_config, mask_email, mask_phone
 from app.services.email_service import trigger_email_background, _simple_html
+from app.services.job_visuals import resolve_visual_style
 from app.routers.categories import bind_job_category, category_index, job_category_id, ordered_categories, public_jobs, resolve_category, sync_store_categories_to_cms
 from app.routers.locations import resolve_us_state
 from app.routers.content import get_cms_section, get_cms_section_sync
@@ -258,6 +259,8 @@ async def list_jobs(
             **j,
             **_sanitize_job_preview_fields(j, text_policy, 220, skill_limit=6),
             "category_id": job_category_id(j, index),
+            "category_icon": (store.categories.get(job_category_id(j, index)) or {}).get("icon"),
+            "visual_style": resolve_visual_style(j, store.categories.get(job_category_id(j, index))),
             "company_logo": slim_media_ref(j.get("company_logo")),
             "responsibilities": [],
             "requirements": [],

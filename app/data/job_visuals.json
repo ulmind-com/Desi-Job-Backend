@@ -1,0 +1,775 @@
+[
+  {
+    "keys": [
+      "Utensils",
+      "UtensilsCrossed",
+      "ChefHat",
+      "CookingPot",
+      "Coffee"
+    ],
+    "terms": [
+      "restaurant",
+      "food",
+      "kitchen",
+      "cook",
+      "chef",
+      "server",
+      "busser",
+      "bakery",
+      "barista",
+      "dining",
+      "cafe",
+      "deli",
+      "catering",
+      "waiter",
+      "waitress"
+    ],
+    "color": "#99502b",
+    "background": "#fff0df",
+    "symbols": [
+      {
+        "name": "ChefHat",
+        "terms": [
+          "chef",
+          "cook"
+        ]
+      },
+      {
+        "name": "CookingPot",
+        "terms": [
+          "cooking",
+          "kitchen",
+          "cooking pot"
+        ]
+      },
+      {
+        "name": "Utensils",
+        "terms": [
+          "server",
+          "waiter",
+          "waitress",
+          "restaurant"
+        ]
+      },
+      {
+        "name": "UtensilsCrossed",
+        "terms": [
+          "busser",
+          "dining"
+        ]
+      },
+      {
+        "name": "Soup",
+        "terms": [
+          "soup"
+        ]
+      },
+      {
+        "name": "Sandwich",
+        "terms": [
+          "sandwich",
+          "subway",
+          "deli"
+        ]
+      },
+      {
+        "name": "Coffee",
+        "terms": [
+          "coffee",
+          "barista"
+        ]
+      },
+      {
+        "name": "Wine",
+        "terms": [
+          "bartender",
+          "bar"
+        ]
+      },
+      {
+        "name": "Salad",
+        "terms": [
+          "salad"
+        ]
+      },
+      {
+        "name": "Croissant",
+        "terms": [
+          "bakery",
+          "baker",
+          "pastry"
+        ]
+      },
+      {
+        "name": "ConciergeBell",
+        "terms": [
+          "service"
+        ]
+      },
+      {
+        "name": "CupSoda",
+        "terms": [
+          "drink",
+          "beverage"
+        ]
+      },
+      {
+        "name": "Flame",
+        "terms": [
+          "grill",
+          "grilling"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Fuel",
+      "Store",
+      "ShoppingCart"
+    ],
+    "terms": [
+      "gas station",
+      "fuel",
+      "convenience",
+      "cashier",
+      "retail",
+      "store",
+      "grocery",
+      "shop",
+      "sales",
+      "c store"
+    ],
+    "color": "#176884",
+    "background": "#e1f3fa",
+    "symbols": [
+      {
+        "name": "Fuel",
+        "terms": [
+          "gas station",
+          "fuel",
+          "gas"
+        ]
+      },
+      {
+        "name": "Store",
+        "terms": [
+          "store",
+          "shop",
+          "retail"
+        ]
+      },
+      {
+        "name": "ShoppingBasket",
+        "terms": [
+          "grocery",
+          "convenience"
+        ]
+      },
+      {
+        "name": "ShoppingCart",
+        "terms": [
+          "shopping"
+        ]
+      },
+      {
+        "name": "ReceiptText",
+        "terms": [
+          "cashier",
+          "checkout"
+        ]
+      },
+      {
+        "name": "ScanBarcode",
+        "terms": [
+          "scanner"
+        ]
+      },
+      {
+        "name": "Banknote",
+        "terms": [
+          "cash",
+          "sales"
+        ]
+      },
+      {
+        "name": "PackageCheck",
+        "terms": [
+          "inventory"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Droplets",
+      "Wrench",
+      "Hammer",
+      "Zap",
+      "Plug",
+      "Paintbrush"
+    ],
+    "terms": [
+      "plumbing",
+      "plumber",
+      "pipe",
+      "electrician",
+      "construction",
+      "maintenance",
+      "handyman",
+      "mechanic",
+      "repair",
+      "wiring",
+      "carpenter",
+      "woodworking"
+    ],
+    "color": "#7951a3",
+    "background": "#f0e8fa",
+    "symbols": [
+      {
+        "name": "Droplets",
+        "terms": [
+          "plumbing",
+          "plumber",
+          "water"
+        ]
+      },
+      {
+        "name": "Wrench",
+        "terms": [
+          "repair",
+          "maintenance",
+          "mechanic"
+        ]
+      },
+      {
+        "name": "Pipette",
+        "terms": [
+          "pipe",
+          "piping"
+        ]
+      },
+      {
+        "name": "Hammer",
+        "terms": [
+          "carpenter",
+          "woodworking",
+          "construction"
+        ]
+      },
+      {
+        "name": "Drill",
+        "terms": [
+          "drilling"
+        ]
+      },
+      {
+        "name": "Paintbrush",
+        "terms": [
+          "painting"
+        ]
+      },
+      {
+        "name": "HardHat",
+        "terms": [
+          "labor",
+          "builder"
+        ]
+      },
+      {
+        "name": "PaintRoller",
+        "terms": [
+          "painter"
+        ]
+      },
+      {
+        "name": "Zap",
+        "terms": [
+          "electrician",
+          "electrical"
+        ]
+      },
+      {
+        "name": "Plug",
+        "terms": [
+          "plug"
+        ]
+      },
+      {
+        "name": "Cable",
+        "terms": [
+          "wire",
+          "wiring"
+        ]
+      },
+      {
+        "name": "CircuitBoard",
+        "terms": [
+          "circuit"
+        ]
+      },
+      {
+        "name": "Lightbulb",
+        "terms": [
+          "lighting"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Truck",
+      "Car",
+      "CarFront",
+      "CarTaxiFront",
+      "Bike",
+      "Warehouse",
+      "Package"
+    ],
+    "terms": [
+      "driver",
+      "delivery",
+      "truck",
+      "warehouse",
+      "packaging",
+      "shipping",
+      "logistics",
+      "moving",
+      "transport",
+      "forklift"
+    ],
+    "color": "#256b59",
+    "background": "#e1f3e9",
+    "symbols": [
+      {
+        "name": "Truck",
+        "terms": [
+          "truck",
+          "delivery",
+          "moving"
+        ]
+      },
+      {
+        "name": "CarFront",
+        "terms": [
+          "car",
+          "driver"
+        ]
+      },
+      {
+        "name": "CarTaxiFront",
+        "terms": [
+          "taxi",
+          "cab"
+        ]
+      },
+      {
+        "name": "Navigation",
+        "terms": [
+          "transport",
+          "route"
+        ]
+      },
+      {
+        "name": "Bike",
+        "terms": [
+          "bicycle",
+          "courier"
+        ]
+      },
+      {
+        "name": "Boxes",
+        "terms": [
+          "packaging",
+          "packing"
+        ]
+      },
+      {
+        "name": "Warehouse",
+        "terms": [
+          "warehouse",
+          "logistics"
+        ]
+      },
+      {
+        "name": "Forklift",
+        "terms": [
+          "forklift"
+        ]
+      },
+      {
+        "name": "Package",
+        "terms": [
+          "shipping"
+        ]
+      },
+      {
+        "name": "PackageCheck",
+        "terms": [
+          "inventory"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Hotel",
+      "Home",
+      "Sparkles",
+      "Shirt",
+      "Scissors"
+    ],
+    "terms": [
+      "hotel",
+      "motel",
+      "front desk",
+      "housekeeping",
+      "cleaning",
+      "laundry",
+      "salon",
+      "beauty",
+      "room attendant"
+    ],
+    "color": "#a13d67",
+    "background": "#fce7f1",
+    "symbols": [
+      {
+        "name": "Hotel",
+        "terms": [
+          "hotel",
+          "motel"
+        ]
+      },
+      {
+        "name": "BedDouble",
+        "terms": [
+          "room attendant"
+        ]
+      },
+      {
+        "name": "KeyRound",
+        "terms": [
+          "front desk",
+          "reception"
+        ]
+      },
+      {
+        "name": "ClipboardList",
+        "terms": [
+          "audit"
+        ]
+      },
+      {
+        "name": "Sparkles",
+        "terms": [
+          "housekeeping",
+          "cleaning",
+          "beauty"
+        ]
+      },
+      {
+        "name": "Brush",
+        "terms": [
+          "stylist"
+        ]
+      },
+      {
+        "name": "SprayCan",
+        "terms": [
+          "cleaner"
+        ]
+      },
+      {
+        "name": "WashingMachine",
+        "terms": [
+          "laundry"
+        ]
+      },
+      {
+        "name": "Shirt",
+        "terms": [
+          "dry cleaning"
+        ]
+      },
+      {
+        "name": "Scissors",
+        "terms": [
+          "salon",
+          "hair"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "ShieldCheck",
+      "Lock",
+      "Cctv"
+    ],
+    "terms": [
+      "security",
+      "guard",
+      "watch",
+      "safety",
+      "surveillance"
+    ],
+    "color": "#405a9a",
+    "background": "#e7edff",
+    "symbols": [
+      {
+        "name": "ShieldCheck",
+        "terms": [
+          "security",
+          "guard"
+        ]
+      },
+      {
+        "name": "Lock",
+        "terms": [
+          "safety"
+        ]
+      },
+      {
+        "name": "Cctv",
+        "terms": [
+          "surveillance"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Leaf",
+      "Trees",
+      "Sprout",
+      "Tractor"
+    ],
+    "terms": [
+      "farm",
+      "landscaping",
+      "garden",
+      "agriculture",
+      "groundskeeper"
+    ],
+    "color": "#477337",
+    "background": "#edf6dd",
+    "symbols": [
+      {
+        "name": "Leaf",
+        "terms": [
+          "landscaping"
+        ]
+      },
+      {
+        "name": "Trees",
+        "terms": [
+          "garden"
+        ]
+      },
+      {
+        "name": "Sprout",
+        "terms": [
+          "agriculture"
+        ]
+      },
+      {
+        "name": "Shovel",
+        "terms": [
+          "groundskeeper"
+        ]
+      },
+      {
+        "name": "Tractor",
+        "terms": [
+          "farm"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Stethoscope",
+      "HeartPulse",
+      "Pill"
+    ],
+    "terms": [
+      "medical",
+      "nurse",
+      "health",
+      "doctor",
+      "pharmacy",
+      "clinical"
+    ],
+    "color": "#16777a",
+    "background": "#def5f3",
+    "symbols": [
+      {
+        "name": "Stethoscope",
+        "terms": [
+          "doctor",
+          "clinical"
+        ]
+      },
+      {
+        "name": "Pill",
+        "terms": [
+          "pharmacy"
+        ]
+      },
+      {
+        "name": "HeartPulse",
+        "terms": [
+          "nurse",
+          "health"
+        ]
+      },
+      {
+        "name": "Syringe",
+        "terms": [
+          "medical"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Laptop",
+      "CodeXml",
+      "Monitor",
+      "Database"
+    ],
+    "terms": [
+      "software",
+      "developer",
+      "technology",
+      "computer",
+      "data",
+      "engineer",
+      "it"
+    ],
+    "color": "#4358a0",
+    "background": "#e9edff",
+    "symbols": [
+      {
+        "name": "Laptop",
+        "terms": [
+          "computer"
+        ]
+      },
+      {
+        "name": "CodeXml",
+        "terms": [
+          "developer",
+          "software"
+        ]
+      },
+      {
+        "name": "Monitor",
+        "terms": [
+          "technology"
+        ]
+      },
+      {
+        "name": "Database",
+        "terms": [
+          "data"
+        ]
+      },
+      {
+        "name": "CircuitBoard",
+        "terms": [
+          "hardware"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "GraduationCap",
+      "BookOpen",
+      "School"
+    ],
+    "terms": [
+      "teacher",
+      "education",
+      "school",
+      "tutor",
+      "training"
+    ],
+    "color": "#8654a0",
+    "background": "#f4e8fc",
+    "symbols": [
+      {
+        "name": "GraduationCap",
+        "terms": [
+          "education"
+        ]
+      },
+      {
+        "name": "BookOpen",
+        "terms": [
+          "tutor"
+        ]
+      },
+      {
+        "name": "Pencil",
+        "terms": [
+          "teacher"
+        ]
+      },
+      {
+        "name": "School",
+        "terms": [
+          "school"
+        ]
+      }
+    ]
+  },
+  {
+    "keys": [
+      "Briefcase"
+    ],
+    "terms": [
+      "office",
+      "administration",
+      "manager",
+      "management",
+      "assistant",
+      "finance"
+    ],
+    "color": "#465e75",
+    "background": "#e8eff5",
+    "symbols": [
+      {
+        "name": "Briefcase",
+        "terms": [
+          "manager"
+        ]
+      },
+      {
+        "name": "Users",
+        "terms": [
+          "team"
+        ]
+      },
+      {
+        "name": "ClipboardList",
+        "terms": [
+          "administration"
+        ]
+      },
+      {
+        "name": "ReceiptText",
+        "terms": [
+          "finance"
+        ]
+      },
+      {
+        "name": "Pencil",
+        "terms": [
+          "assistant"
+        ]
+      }
+    ]
+  }
+]

@@ -97,6 +97,8 @@ class JobModerationUpdate(BaseModel):
     rejection_reason: Optional[str] = None
 
 class JobOut(JobBase):
+    category_icon: Optional[str] = None
+    visual_style: Optional[dict] = None
     id: str
     employer_id: str
     employer_name: Optional[str] = None
