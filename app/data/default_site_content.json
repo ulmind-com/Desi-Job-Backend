@@ -272,6 +272,7 @@
     "jobs_label": "open jobs",
     "job_label": "open job",
     "title": "Popular Categories",
+    "subtitle": "Explore current openings by category.",
     "button_label": "View All Categories",
     "items": [
       {
