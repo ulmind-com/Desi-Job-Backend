@@ -31,7 +31,9 @@
         "name": "ChefHat",
         "terms": [
           "chef",
-          "cook"
+          "cook",
+          "chefs",
+          "cooks"
         ]
       },
       {
@@ -39,7 +41,10 @@
         "terms": [
           "cooking",
           "kitchen",
-          "cooking pot"
+          "cooking pot",
+          "cooks",
+          "cuisine",
+          "kitchen staff"
         ]
       },
       {
@@ -48,20 +53,30 @@
           "server",
           "waiter",
           "waitress",
-          "restaurant"
+          "restaurant",
+          "servers",
+          "dining"
         ]
       },
       {
         "name": "UtensilsCrossed",
         "terms": [
           "busser",
-          "dining"
+          "dining",
+          "bussers",
+          "server",
+          "restaurant",
+          "food service",
+          "fish",
+          "chicken"
         ]
       },
       {
         "name": "Soup",
         "terms": [
-          "soup"
+          "soup",
+          "kitchen",
+          "cooking"
         ]
       },
       {
@@ -103,7 +118,9 @@
       {
         "name": "ConciergeBell",
         "terms": [
-          "service"
+          "service",
+          "server",
+          "restaurant"
         ]
       },
       {
@@ -117,7 +134,9 @@
         "name": "Flame",
         "terms": [
           "grill",
-          "grilling"
+          "grilling",
+          "grilled",
+          "chef"
         ]
       }
     ]
@@ -148,7 +167,8 @@
         "terms": [
           "gas station",
           "fuel",
-          "gas"
+          "gas",
+          "station"
         ]
       },
       {
@@ -156,14 +176,16 @@
         "terms": [
           "store",
           "shop",
-          "retail"
+          "retail",
+          "convenience"
         ]
       },
       {
         "name": "ShoppingBasket",
         "terms": [
           "grocery",
-          "convenience"
+          "convenience",
+          "store"
         ]
       },
       {
@@ -176,7 +198,8 @@
         "name": "ReceiptText",
         "terms": [
           "cashier",
-          "checkout"
+          "checkout",
+          "cashiers"
         ]
       },
       {
@@ -231,7 +254,8 @@
         "terms": [
           "plumbing",
           "plumber",
-          "water"
+          "water",
+          "pipe"
         ]
       },
       {
@@ -239,7 +263,10 @@
         "terms": [
           "repair",
           "maintenance",
-          "mechanic"
+          "mechanic",
+          "plumber",
+          "pipe",
+          "fitting"
         ]
       },
       {
