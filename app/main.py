@@ -40,7 +40,7 @@ from app.services.telemetry_service import (
 )
 from app.routers import (
     auth, users, jobs, applications, resumes,
-    categories, admin, admin_db, notifications, health, content, locations, analytics, billing, chat, wallet
+    categories, admin, admin_db, notifications, health, content, locations, analytics, billing, chat, wallet, network
 )
 
 logging.basicConfig(
@@ -347,6 +347,7 @@ app.include_router(health.router)
 api_prefix = settings.API_V1_STR
 app.include_router(auth.router, prefix=api_prefix)
 app.include_router(users.router, prefix=api_prefix)
+app.include_router(network.router, prefix=api_prefix)
 app.include_router(jobs.router, prefix=api_prefix)
 app.include_router(applications.router, prefix=api_prefix)
 app.include_router(resumes.router, prefix=api_prefix)

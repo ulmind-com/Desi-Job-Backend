@@ -1839,5 +1839,52 @@
       { "key": "subway_dunkin", "label": "Subway / Dunkin" },
       { "key": "hotel", "label": "Hotels" }
     ]
+  },
+  "home_discovery": {
+    "eyebrow": "Explore opportunities",
+    "heading": "Find your next opportunity",
+    "subtitle": "Browse roles, work schedules and locations across the United States.",
+    "roles_title": "Jobs by role",
+    "intent_title": "Job opportunities",
+    "states_title": "Jobs by state",
+    "employer_title": "For employers & guides",
+    "employer_description": "Find talent, publish openings and explore career resources.",
+    "employer_links": [
+      {
+        "label": "Hire Desi Talent",
+        "href": "/employers"
+      },
+      {
+        "label": "Career Guides",
+        "href": "/blog"
+      },
+      {
+        "label": "About & Safety",
+        "href": "/about"
+      }
+    ],
+    "faq_heading": "Common questions about Desi Jobs in the USA",
+    "faqs": [
+      {
+        "question": "Where can I find Desi jobs and Indian jobs in the USA?",
+        "answer": "Desi Jobs (HireADesi) lists verified full-time, part-time, daily-wage, and remote openings across US states including New York, New Jersey, California, Texas, Florida, Illinois, and Ohio."
+      },
+      {
+        "question": "Does Desi Jobs list Hotel, Front Desk, Cleaning, and Gas Station jobs?",
+        "answer": "Yes. We have dedicated category hubs for Hotel & Motel Front Desk Desi Jobs, Housekeeping & Hotel Cleaning Desi Jobs, Gas Station & Convenience Store Desi Jobs, Dunkin Drive-Thru, Indian Cook, and Warehouse openings nationwide."
+      },
+      {
+        "question": "Does Desi Jobs have part-time and flexible shifts for students?",
+        "answer": "Yes. You can browse flexible hourly, evening, and weekend shifts on our Part-Time Jobs USA page. International students should always confirm work authorization with their school DSO before taking off-campus employment."
+      },
+      {
+        "question": "How can US employers hire Desi and South Asian professionals?",
+        "answer": "Employers sign up, log in, and publish openings at Post a Job with exact US state/city, compensation, and automatic AI duplicate screening, then review applicant resumes from their dashboard."
+      },
+      {
+        "question": "Do I need an account to apply for jobs or post an opening?",
+        "answer": "Yes. Both job seekers and employers sign up and sign in before applying or publishing listings to help protect platform quality and enable email updates."
+      }
+    ]
   }
 }
