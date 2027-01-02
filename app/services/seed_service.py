@@ -294,6 +294,7 @@ def _default_monetization_config() -> Dict[str, Any]:
         "candidate_cooldown_unit": "weeks",
         "chat_partner_quota_enabled": True,
         "chat_free_partner_limit": settings.CHAT_FREE_PARTNER_LIMIT,
+        "chat_free_message_limit": 4,
         "chat_unlock_price_usd": round(settings.STRIPE_PRICE_USD_CENTS / 100, 2),
         "chat_paid_unlock_enabled": True,
         "chat_cooldown_hours": 168,

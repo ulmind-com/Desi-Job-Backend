@@ -12,6 +12,9 @@ from pydantic import BaseModel
 from app.core.config import settings
 from app.core.http_client import get_http_client
 from app.core.security import require_auth
+from app.services.chat_message_access import (
+    credit_message_checkout, message_access, record_message_checkout, require_conversation_member,
+)
 from app.services.quota_service import (
     check_or_unlock_page,
     get_candidate_quota_status,
@@ -41,6 +44,7 @@ ALLOWED_ORIGINS = {
 class CreateCheckoutRequest(BaseModel):
     return_path: str = "/jobs"
     pending_job_id: Optional[str] = None
+    conversation_id: Optional[str] = None
     unlock_type: str = "job"  # "job", "candidate", or "chat"
 
 
@@ -162,17 +166,24 @@ async def create_checkout_session(
     cancel_url = f"{base_url}{safe_path}{sep}stripe_checkout=cancelled"
 
     mon_cfg = get_monetization_config()
-    u_type = req.unlock_type if req.unlock_type in ("candidate", "chat") else "job"
-    if u_type == "chat" and not mon_cfg.get("chat_paid_unlock_enabled", True):
+    u_type = req.unlock_type if req.unlock_type in ("candidate", "chat", "chat_message") else "job"
+    if u_type in ("chat", "chat_message") and not mon_cfg.get("chat_paid_unlock_enabled", True):
         raise HTTPException(
             status_code=403,
             detail="Paid chat expansion is currently disabled by Administrator policy.",
         )
+    if u_type == "chat_message":
+        if not req.conversation_id:
+            raise HTTPException(status_code=400, detail="Conversation is required")
+        conv = require_conversation_member(req.conversation_id, user_id)
+        if not message_access(conv, user_id)["is_locked"]:
+            raise HTTPException(status_code=400, detail="This conversation does not need an unlock")
     batch_size = (
         mon_cfg["candidate_free_contact_limit"]
         if u_type == "candidate"
         else mon_cfg["chat_free_partner_limit"]
         if u_type == "chat"
+        else 1 if u_type == "chat_message"
         else mon_cfg["job_free_limit"]
     )
     price_cents = int(
@@ -181,7 +192,7 @@ async def create_checkout_session(
                 mon_cfg["candidate_unlock_price_usd"]
                 if u_type == "candidate"
                 else mon_cfg["chat_unlock_price_usd"]
-                if u_type == "chat"
+                if u_type in ("chat", "chat_message")
                 else mon_cfg["job_unlock_price_usd"]
             )
             * 100
@@ -201,6 +212,9 @@ async def create_checkout_session(
         if u_type == "chat"
         else f"Instant access to view full job details and apply to {batch_size} more jobs on HireADesi. Previously viewed jobs stay unlocked forever."
     )
+    if u_type == "chat_message":
+        product_title = "Desi Jobs — Unlock conversation messages"
+        product_desc = "Continue sending messages in this conversation."
 
     form_data = {
         "mode": "payment",
@@ -215,6 +229,7 @@ async def create_checkout_session(
         "metadata[unlock_type]": u_type,
         "metadata[unlock_batch]": str(batch_size),
         "metadata[pending_job_id]": req.pending_job_id or "",
+        "metadata[conversation_id]": req.conversation_id if u_type == "chat_message" else "",
     }
     if user_email:
         form_data["customer_email"] = user_email
@@ -242,14 +257,13 @@ async def create_checkout_session(
     if not session_id or not checkout_url:
         raise HTTPException(status_code=502, detail="Stripe returned an incomplete checkout session")
 
-    record_pending_stripe_session(
-        user_id,
-        session_id,
-        req.pending_job_id,
-        unlock_type=u_type,
-        amount_cents=price_cents,
-        batch_size=batch_size,
-    )
+    if u_type == "chat_message":
+        record_message_checkout(req.conversation_id, user_id, session_id, price_cents)
+    else:
+        record_pending_stripe_session(
+            user_id, session_id, req.pending_job_id, unlock_type=u_type,
+            amount_cents=price_cents, batch_size=batch_size,
+        )
     return {"checkout_url": checkout_url, "session_id": session_id}
 
 
@@ -297,6 +311,12 @@ async def verify_checkout_session(
             "overview": overview,
         }
 
+    if metadata.get("unlock_type") == "chat_message":
+        newly_credited = credit_message_checkout(
+            metadata.get("conversation_id") or "", user_id, session_id, int(session.get("amount_total") or 0)
+        )
+        return {"credited": True, "newly_credited": newly_credited, "unlock_type": "chat_message",
+                "quota": get_chat_quota_status(user_id)}
     u_type = metadata.get("unlock_type") if metadata.get("unlock_type") in ("candidate", "chat") else "job"
     mon_cfg = get_monetization_config()
     expected_cents = int(
@@ -370,6 +390,10 @@ async def stripe_webhook(request: Request):
                 amt_cents = int(session.get("amount_total") or metadata.get("amount_cents") or 0)
                 if amt_cents >= 100:
                     credit_wallet_topup(user_id, session_id, amt_cents)
+                return {"received": True}
+            if raw_u_type == "chat_message" and session_id and user_id:
+                credit_message_checkout(metadata.get("conversation_id") or "", user_id, session_id,
+                                        int(session.get("amount_total") or 0))
                 return {"received": True}
             u_type = raw_u_type if raw_u_type in ("candidate", "chat") else "job"
             amount_total = int(session.get("amount_total") or settings.STRIPE_PRICE_USD_CENTS)

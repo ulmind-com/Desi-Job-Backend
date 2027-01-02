@@ -17,6 +17,7 @@ from app.services.quota_service import (
     get_chat_quota_status,
 )
 from app.services.seed_service import store
+from app.services.chat_message_access import message_access
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/chat", tags=["Chat"])
@@ -187,6 +188,7 @@ def _serialize_conversation(conv: Dict[str, Any], viewer_id: str) -> Dict[str, A
         "last_message_at": conv.get("last_message_at") or conv.get("created_at"),
         "unread_count": int(unread_map.get(viewer_id, 0)),
         "starred": viewer_id in (conv.get("starred_by") or []),
+        "message_access": message_access(conv, viewer_id),
         "created_at": conv.get("created_at"),
     }
 
@@ -487,6 +489,14 @@ async def send_chat_message(
     text = req.text.strip()
     if not text:
         raise HTTPException(status_code=400, detail="Message cannot be empty")
+
+    access = message_access(conv, user_id)
+    if access["is_locked"]:
+        raise HTTPException(status_code=402, detail={
+            "code": "CHAT_MESSAGE_LIMIT",
+            "message": "Your free messages for this conversation have been used. Unlock to continue.",
+            "message_access": access,
+        })
 
     recipient_id = next((pid for pid in participants if pid != user_id), "")
     sender_role = str(user.get("role") or "job_seeker")
