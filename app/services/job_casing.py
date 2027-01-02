@@ -26,6 +26,10 @@ def _protected(word: str, text: str, start: int) -> bool:
 
 
 def normalize_job_title(value: str) -> str:
+    # Remove pasted Markdown emphasis from titles, including a trailing stray marker.
+    value = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", value)
+    value = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"\1", value)
+    value = re.sub(r"^\s*\*+|\*+\s*$", "", value)
     def title_word(m: re.Match) -> str:
         word = m.group()
         if _protected(word, value, m.start()):

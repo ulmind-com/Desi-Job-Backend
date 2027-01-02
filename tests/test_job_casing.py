@@ -7,9 +7,14 @@ from app.services.job_text import format_job_text
 class JobCasingTests(unittest.TestCase):
     def test_title_from_client_examples(self):
         self.assertEqual(normalize_job_title("*HIRING – DAY/NIGHT SHIFT GAS STATION EMPLOYEE*"),
-                         "*Hiring – Day/Night Shift Gas Station Employee*")
+                         "Hiring – Day/Night Shift Gas Station Employee")
         self.assertEqual(normalize_job_title("Crown Fish & Chicken hiring in Piscataway"),
                          "Crown Fish & Chicken Hiring In Piscataway")
+        self.assertEqual(normalize_job_title("An Indian restaurant is hiring a Experienced Food Runner and a Waiter."),
+                         "An Indian Restaurant Is Hiring A Experienced Food Runner And A Waiter.")
+        self.assertEqual(normalize_job_title("*HIRING – DAY/NIGHT SHIFT GAS STATION EMPLOYEE*"),
+                         "Hiring – Day/Night Shift Gas Station Employee")
+        self.assertEqual(normalize_job_title("**Senior RN**"), "Senior RN")
 
     def test_acronyms_and_brands(self):
         self.assertEqual(normalize_job_title("CDL DRIVER IN NJ"), "CDL Driver In NJ")
