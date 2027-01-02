@@ -39,7 +39,7 @@ def active(uid):
 def discoverable(uid):
     return (active(uid) and uid != "user_admin_001"
             and store.users[uid].get("role") not in ("admin", "super_admin")
-            and store.users[uid].get("network_discovery_enabled") is True)
+            and store.users[uid].get("network_discovery_enabled", True) is not False)
 
 
 def member(uid):
@@ -148,7 +148,7 @@ async def my_network(summary: bool = False, payload: dict = Depends(get_current_
     graph = NetworkGraph()
     groups = network_groups(uid, graph)
     pages = {} if summary else {k: ordered_relations(uid, v, graph, 0, 30) for k, v in groups.items()}
-    return {"discovery_enabled": bool(store.users[uid].get("network_discovery_enabled")),
+    return {"discovery_enabled": store.users[uid].get("network_discovery_enabled", True) is not False,
             "counts": {k: len(v) for k, v in groups.items()},
             "groups": {k: pages[k][0] if k in pages else [] for k in groups},
             "next_offsets": {k: pages[k][1] if k in pages else None for k in groups}}

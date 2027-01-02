@@ -605,38 +605,7 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
             "action": "route:/post-job",
         })
 
-    my_loc = str(me.get("location") or "").lower()
-    my_state = my_loc.split(",")[-1].strip() if "," in my_loc else ""
-    candidates = []
-    for u in store.users.values():
-        uid = u.get("id")
-        if not uid or uid == user_id or not u.get("is_active", True):
-            continue
-        u_loc = str(u.get("location") or "")
-        score = 0
-        if my_state and my_state in u_loc.lower():
-            score += 2
-        if u.get("role") == role:
-            score += 1
-        if u.get("avatar_url"):
-            score += 1
-        candidates.append((score, str(u.get("created_at") or ""), {
-            "id": uid,
-            "name": u.get("name") or "Member",
-            "headline": u.get("headline") or ("Hiring Manager" if u.get("role") == "employer" else "Job Seeker"),
-            "location": u_loc if is_valid_location(u_loc) else "",
-            "avatar_url": slim_media_ref(u.get("avatar_url")),
-            "role": u.get("role") or "job_seeker",
-            "is_verified": bool(u.get("is_verified", False)),
-        }))
-
-    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    all_ranked = [item[2] for item in candidates]
-    similar_profiles = all_ranked[:4]
-    similar_ids = {p["id"] for p in similar_profiles}
-    people_you_may_know = [p for p in all_ranked if p["id"] not in similar_ids][:5]
-    if not people_you_may_know:
-        people_you_may_know = all_ranked[:5]
+    similar_profiles, people_you_may_know = _network_profile_suggestions(user_id)
 
     return {
         "suggestions": suggestions[:4],
@@ -644,6 +613,24 @@ async def get_my_profile_insights(payload: dict = Depends(get_current_user_paylo
         "people_you_may_know": people_you_may_know,
         **_build_dynamic_profile_cards(me, is_owner=True),
     }
+
+
+def _network_profile_suggestions(user_id: str) -> tuple[list[dict], list[dict]]:
+    """Use the same discoverable members and exclusions as the network page."""
+    from app.routers.network import NetworkGraph, suggestions_for, member
+
+    graph = NetworkGraph()
+    if user_id not in graph.active_ids:
+        return [], []
+    ranked, _ = suggestions_for(user_id, graph)
+    profiles = []
+    for _, uid, _, _, _ in ranked[:9]:
+        person = member(uid)
+        person["avatar_url"] = slim_media_ref(person.get("avatar_url"))
+        if not is_valid_location(person.get("location") or ""):
+            person["location"] = ""
+        profiles.append(person)
+    return profiles[:4], profiles[4:9]
 
 
 def _profile_sections(resumes: list[dict]) -> dict:
@@ -658,7 +645,7 @@ def _profile_sections(resumes: list[dict]) -> dict:
 
 def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
     """Shared helper for dynamic analytics, featured items, and suggested categories (zero hardcoding)."""
-    from app.routers.categories import _default_photo_by_name, category_job_counts, ordered_categories
+    from app.routers.categories import category_job_counts, ordered_categories
 
     user_id = str(target_user.get("id") or "")
     role = str(target_user.get("role") or "job_seeker")
@@ -780,7 +767,6 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
             })
 
     counts = category_job_counts()
-    default_photos = _default_photo_by_name()
     suggested_cats = []
     for cat in ordered_categories():
         cat_id = cat["id"]
@@ -792,7 +778,7 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
         jobs_cnt = counts.get(cat_id, 0)
         if not jobs_cnt:
             continue
-        photo_ref = cat.get("photo") or default_photos.get(cname.lower(), "")
+        photo_ref = cat.get("photo") or ""
         suggested_cats.append({
             "id": cat_id,
             "name": cname,
@@ -875,39 +861,7 @@ async def get_user_public_insights(
     viewer_id = str(viewer.get("sub") or "") if viewer else ""
     is_owner = bool(viewer_id and viewer_id == user_id)
 
-    t_loc = str(target.get("location") or "").lower()
-    t_state = t_loc.split(",")[-1].strip() if "," in t_loc else ""
-    t_role = str(target.get("role") or "job_seeker")
-
-    candidates = []
-    for u in store.users.values():
-        uid = u.get("id")
-        if not uid or uid == user_id or not u.get("is_active", True):
-            continue
-        u_loc = str(u.get("location") or "")
-        score = 0
-        if t_state and t_state in u_loc.lower():
-            score += 2
-        if u.get("role") == t_role:
-            score += 1
-        if u.get("avatar_url"):
-            score += 1
-        candidates.append((score, str(u.get("created_at") or ""), {
-            "id": uid,
-            "name": u.get("name") or "Member",
-            "headline": u.get("headline") or ("Hiring Manager" if u.get("role") == "employer" else "Job Seeker"),
-            "location": u_loc if is_valid_location(u_loc) else "",
-            "avatar_url": slim_media_ref(u.get("avatar_url")),
-            "role": u.get("role") or "job_seeker",
-            "is_verified": bool(u.get("is_verified", False)),
-        }))
-    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    all_ranked = [item[2] for item in candidates]
-    similar_profiles = all_ranked[:4]
-    similar_ids = {p["id"] for p in similar_profiles}
-    people_you_may_know = [p for p in all_ranked if p["id"] not in similar_ids][:5]
-    if not people_you_may_know:
-        people_you_may_know = all_ranked[:5]
+    similar_profiles, people_you_may_know = _network_profile_suggestions(user_id) if is_owner else ([], [])
 
     return {
         "similar_profiles": similar_profiles,

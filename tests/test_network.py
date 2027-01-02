@@ -88,15 +88,29 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
                 await network.dismiss_suggestion("b", network.DismissInput(dismissed=True), {"sub": "a"})
         self.assertNotIn("network_dismissed", self.users["a"])
 
-    async def test_discovery_requires_explicit_opt_in(self):
+    async def test_discovery_defaults_to_visible_and_respects_opt_out(self):
         self.users["b"].pop("network_discovery_enabled")
         self.users["c"]["role"] = "admin"
         result = await network.discover(q="", offset=0, payload={"sub": "a"})
-        self.assertEqual(result["members"], [])
-        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
-        self.assertEqual(result["members"], [])
-        await network.update_discovery(network.DiscoveryInput(enabled=True), {"sub": "b"})
-        result = await network.discover(q="", offset=0, payload={"sub": "a"})
         self.assertEqual([r["member"]["id"] for r in result["members"]], ["b"])
+        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
+        self.assertEqual([r["member"]["id"] for r in result["members"]], ["b"])
+        self.assertTrue((await network.my_network(payload={"sub": "b"}))["discovery_enabled"])
         await network.update_discovery(network.DiscoveryInput(enabled=False), {"sub": "b"})
-        self.assertFalse(self.users["b"]["network_discovery_enabled"])
+        result = await network.discover(q="", offset=0, payload={"sub": "a"})
+        self.assertFalse(result["members"])
+        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
+        self.assertFalse(result["members"])
+
+
+    async def test_dashboard_suggestions_use_network_members_and_exclusions(self):
+        from app.routers.users import _network_profile_suggestions
+
+        self.users["c"]["role"] = "admin"
+        first, second = _network_profile_suggestions("a")
+        self.assertEqual([p["id"] for p in first + second], ["b"])
+        await network.request_connection("b", {"sub": "a"})
+        first, second = _network_profile_suggestions("a")
+        self.assertEqual(first + second, [])
+        await network.respond("a", network.ResponseInput(action="accept"), {"sub": "b"})
+        self.assertEqual((await network.my_network(payload={"sub": "a"}))["groups"]["connections"][0]["member"]["id"], "b")
