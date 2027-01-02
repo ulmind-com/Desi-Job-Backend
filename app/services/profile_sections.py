@@ -11,6 +11,7 @@ CATALOG = [
     {"key": "experience", "label": "Experience", "fields": [
         field("title", "Title", required=True), field("company", "Company", required=True),
         field("employment_type", "Employment type"), field("location", "Location"),
+        field("location_type", "Location type"),
         field("start_date", "Start date"), field("end_date", "End date"),
         field("description", "Description", "textarea")]},
     {"key": "education", "label": "Education", "fields": [
@@ -52,6 +53,12 @@ CATALOG = [
         field("date", "Date"), field("description", "Description", "textarea")]},
     {"key": "featured", "label": "Featured", "fields": [
         field("title", "Title", required=True), field("url", "Link", "url"),
+        field("description", "Description", "textarea")]},
+    {"key": "career_breaks", "label": "Career break", "fields": [
+        field("title", "Type of break", required=True), field("start_date", "Start date"),
+        field("end_date", "End date"), field("description", "Description", "textarea")]},
+    {"key": "connected_apps", "label": "Connected apps", "fields": [
+        field("title", "App name", required=True), field("url", "App link", "url"),
         field("description", "Description", "textarea")]},
     {"key": "services", "label": "Services", "fields": [
         field("title", "Service", required=True), field("description", "Description", "textarea")]},

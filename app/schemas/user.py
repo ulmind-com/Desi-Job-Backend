@@ -10,6 +10,8 @@ class UserBase(BaseModel):
     phone: Optional[str] = None
     role: str = "job_seeker"
     avatar_url: Optional[str] = None
+    avatar_source_url: Optional[str] = None
+    avatar_frame: Optional[str] = None
     banner_url: Optional[str] = None
     pronouns: Optional[str] = None
     open_to_work: bool = True
@@ -32,6 +34,8 @@ class UserUpdateRequest(BaseModel):
     last_name: Optional[str] = None
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
+    avatar_source_url: Optional[str] = None
+    avatar_frame: Optional[str] = None
     banner_url: Optional[str] = None
     pronouns: Optional[str] = None
     open_to_work: Optional[bool] = None

@@ -85,6 +85,8 @@ def _user_auth_payload(user: dict) -> dict:
         "role": active_role,
         "roles": raw_roles,
         "avatar_url": user.get("avatar_url"),
+        "avatar_frame": user.get("avatar_frame"),
+        "social_links": user.get("social_links") or {},
         "banner_url": user.get("banner_url"),
         "pronouns": user.get("pronouns"),
         "open_to_work": user.get("open_to_work", True),

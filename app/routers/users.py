@@ -48,6 +48,62 @@ def _location_matches(candidate_location: Optional[str], query_filter: str, allo
     return all(tok in hay_lower for tok in tokens) if tokens else False
 
 
+@router.get("/me/photo-options")
+async def get_photo_options(payload: dict = Depends(get_current_user_payload)):
+    from app.services.profile_photo_options import PHOTO_OPTIONS
+    return PHOTO_OPTIONS
+
+
+@router.get("/me/recommendation-candidates")
+async def recommendation_candidates(q: str = "", payload: dict = Depends(get_current_user_payload)):
+    query = q.strip().lower()
+    if len(query) < 2:
+        return []
+    caller = str(payload.get("sub") or "")
+    return [{"id": u["id"], "name": u.get("name") or "Member", "headline": u.get("headline") or ""}
+            for u in store.users.values() if u.get("id") and u["id"] != caller
+            and u.get("is_active", True) and query in str(u.get("name") or "").lower()][:20]
+
+
+class RecommendationRequestInput(BaseModel):
+    recipient_id: str
+    message: str = ""
+
+
+@router.post("/me/recommendation-requests")
+async def request_recommendation(req: RecommendationRequestInput, payload: dict = Depends(get_current_user_payload)):
+    caller = str(payload.get("sub") or "")
+    sender = store.users.get(caller)
+    recipient = store.users.get(req.recipient_id)
+    if not sender or not recipient or not recipient.get("is_active", True) or caller == req.recipient_id:
+        raise HTTPException(status_code=400, detail="Choose another active member.")
+    message = req.message.strip()
+    if len(message) > 1000:
+        raise HTTPException(status_code=400, detail="Message is too long.")
+    requests = list(sender.get("profile_recommendation_requests") or [])
+    now = datetime.now(timezone.utc)
+    for item in requests:
+        if item.get("recipient_id") == req.recipient_id:
+            try:
+                if (now - datetime.fromisoformat(item["created_at"])).days < 7:
+                    raise HTTPException(status_code=409, detail="You recently requested a recommendation from this member.")
+            except (ValueError, KeyError, TypeError):
+                pass
+    from uuid import uuid4
+    requests.append({"recipient_id": req.recipient_id, "created_at": now.isoformat()})
+    await persist_change(sender, "profile_recommendation_requests", requests[-200:])
+    notification_id = "notif_" + uuid4().hex
+    store.notifications[notification_id] = {
+        "id": notification_id, "user_id": req.recipient_id, "actor_id": caller,
+        "title": "Recommendation request",
+        "message": f"{sender.get('name') or 'A member'} requested a recommendation." + (f" {message}" if message else ""),
+        "type": "profile_recommendation_request",
+        "link": f"/profile/{caller}", "is_read": False, "created_at": now,
+    }
+    store.save_state()
+    return {"ok": True}
+
+
 @router.get("/me")
 async def get_my_profile(payload: dict = Depends(get_current_user_payload)):
     user_id = payload.get("sub")
@@ -134,7 +190,7 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
         if isinstance(user.get("skill_endorsements"), dict):
             user["skill_endorsements"] = {k: v for k, v in user["skill_endorsements"].items() if k in active_skills}
     for k, v in update_data.items():
-        if v is not None or k in ("phone", "preferred_location", "banner_url", "avatar_url", "pronouns", "current_company", "education_label"):
+        if v is not None or k in ("phone", "preferred_location", "banner_url", "avatar_url", "avatar_source_url", "avatar_frame", "pronouns", "current_company", "education_label"):
             user[k] = v
     user["updated_at"] = datetime.now(timezone.utc)
     try:
