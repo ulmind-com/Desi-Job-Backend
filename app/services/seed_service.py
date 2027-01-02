@@ -353,6 +353,7 @@ class InMemoryStore:
         self.resumes: Dict[str, Dict[str, Any]] = {}
         self.notifications: Dict[str, Dict[str, Any]] = {}
         self.audit_logs: List[Dict[str, Any]] = []
+        self.profile_access_events: List[Dict[str, Any]] = []
         self.visits: Dict[str, Any] = _default_visits()
         self.visitor_profiles: Dict[str, Dict[str, Any]] = {}
         self.sessions: Dict[str, Dict[str, Any]] = {}
@@ -378,6 +379,7 @@ class InMemoryStore:
 
     def export_core_state(self) -> Dict[str, Any]:
         return _serialize_value({
+            "profile_access_events": self.profile_access_events,
             "users": self.users,
             "categories": self.categories,
             "jobs": self.jobs,
@@ -493,6 +495,7 @@ class InMemoryStore:
         self.resumes = _deserialize_value(raw.get("resumes", {}))
         self.notifications = _deserialize_value(raw.get("notifications", {}))
         self.audit_logs = _deserialize_value(raw.get("audit_logs", []))
+        self.profile_access_events = _deserialize_value(raw.get("profile_access_events", []))
         visits = raw.get("visits") or {}
         self.visitor_profiles = _deserialize_value(raw.get("visitor_profiles", {}))
         self.visits = {

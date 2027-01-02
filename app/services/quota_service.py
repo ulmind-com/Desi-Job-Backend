@@ -573,6 +573,9 @@ def ensure_candidate_quota_record(user: Dict[str, Any]) -> Dict[str, Any]:
             "cooldown_until": None,
             "total_paid_unlocks": 0,
             "stripe_sessions": {},
+            "credit_lots": [{"source": "free", "remaining": cfg["candidate_free_contact_limit"]}],
+            "credit_lots_initialized": True,
+            "access_grants": {},
         }
         user["candidate_quota"] = cq
     else:
@@ -647,6 +650,9 @@ def unlock_candidate_for_employer(employer_id: str, candidate_id: str, employer_
     changed = _refresh_candidate_cooldown_if_expired(cq, now)
     credits = max(0, int(cq.get("credits_remaining", 0)))
     if credits > 0:
+        from app.services.profile_access_audit import consume_credit
+        grant = consume_credit(cq)
+        cq.setdefault("access_grants", {})[candidate_id] = grant
         cq["unlocked_candidate_ids"].append(candidate_id)
         credits -= 1
         cq["credits_remaining"] = credits
@@ -1188,6 +1194,8 @@ def grant_paid_batch(
         if isinstance(existing, dict) and existing.get("status") == "credited":
             return False, get_candidate_quota_status(user_id)
         batch_added = cfg["candidate_free_contact_limit"]
+        from app.services.profile_access_audit import credit_lots
+        credit_lots(cq).append({"source": "paid", "remaining": batch_added, "payment_id": session_id})
         cq["credits_remaining"] = max(0, int(cq.get("credits_remaining", 0))) + batch_added
         cq["cooldown_until"] = None
         cq["total_paid_unlocks"] = int(cq.get("total_paid_unlocks", 0)) + 1

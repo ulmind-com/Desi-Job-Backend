@@ -40,6 +40,8 @@ class DatabaseManager:
         if not self.is_connected or self.db is None:
             return
         try:
+            await self.db.profile_access_events.create_index([("viewer_id", 1), ("timestamp", -1)])
+            await self.db.profile_access_events.create_index([("timestamp", -1)])
             # Users indexes
             await self.db.users.create_index("email", unique=True)
             await self.db.users.create_index("firebase_uid", unique=True, sparse=True)

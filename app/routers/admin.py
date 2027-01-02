@@ -2443,3 +2443,84 @@ async def admin_system_health(admin: dict = Depends(require_admin)):
             "rate_limiter": rate_limiter.stats(),
         },
     }
+
+
+@router.get("/profile-access-history")
+async def admin_profile_access_history(
+    page: int = Query(1, ge=1),
+    limit: int = Query(25, ge=1, le=100),
+    viewer_id: Optional[str] = None,
+    target_id: Optional[str] = None,
+    source: Optional[str] = None,
+    event: Optional[str] = None,
+    q: Optional[str] = Query(None, max_length=120),
+    admin: dict = Depends(require_admin),
+):
+    import re
+    from app.core.database import db_manager
+
+    filters = {}
+    for key, value in (("viewer_id", viewer_id), ("target_id", target_id), ("source", source), ("event", event)):
+        if value:
+            filters[key] = value
+    if q and q.strip():
+        pattern = re.escape(q.strip())
+        filters["$or"] = [{key: {"$regex": pattern, "$options": "i"}}
+                          for key in ("viewer_name", "target_name", "viewer_id", "target_id")]
+
+    # Older unlocks have IDs but no reliable timestamp or payment attribution.
+    legacy = []
+    for uid, user in store.users.items():
+        quota = user.get("candidate_quota") or {}
+        grants = quota.get("access_grants") or {}
+        for tid in quota.get("unlocked_candidate_ids") or []:
+            if tid in grants:
+                continue
+            target = store.users.get(tid) or {}
+            row = {"_id": f"legacy:{uid}:{tid}", "timestamp": None, "viewer_id": uid,
+                   "target_id": tid, "viewer_name": user.get("name") or "Member",
+                   "viewer_role": user.get("role") or "", "target_name": target.get("name") or "Member",
+                   "target_role": target.get("role") or "", "source": "legacy",
+                   "event": "contact_unlock", "payment_id": None}
+            if any(row.get(k) != v for k, v in filters.items() if k != "$or"):
+                continue
+            if q and q.strip() and not any(q.strip().casefold() in str(row[k]).casefold()
+                                          for k in ("viewer_name", "target_name", "viewer_id", "target_id")):
+                continue
+            legacy.append(row)
+
+    if db_manager.is_connected and db_manager.db is not None:
+        for row in store.profile_access_events:
+            if any(row.get(k) != v for k, v in filters.items() if k != "$or"):
+                continue
+            if q and q.strip() and not any(q.strip().casefold() in str(row.get(k, "")).casefold()
+                                          for k in ("viewer_name", "target_name", "viewer_id", "target_id")):
+                continue
+            legacy.append(dict(row))
+
+    offset = (page - 1) * limit
+    if db_manager.is_connected and db_manager.db is not None:
+        collection = db_manager.db.profile_access_events
+        try:
+            count = await collection.count_documents(filters)
+            rows = await collection.find(filters).sort([("timestamp", -1), ("_id", -1)]).skip(offset).limit(limit).to_list(length=limit)
+        except Exception as exc:
+            raise HTTPException(503, "Profile history is temporarily unavailable.") from exc
+    else:
+        rows = [r for r in store.profile_access_events
+                if all(r.get(k) == v for k, v in filters.items() if k != "$or")
+                and (not q or not q.strip() or any(q.strip().casefold() in str(r.get(k, "")).casefold()
+                     for k in ("viewer_name", "target_name", "viewer_id", "target_id")))]
+        rows.sort(key=lambda r: (r.get("timestamp") or "", r["_id"]), reverse=True)
+        count = len(rows)
+        rows = rows[offset:offset + limit]
+    legacy.sort(key=lambda r: (r.get("timestamp") or "", r["_id"]), reverse=True)
+    if len(rows) < limit:
+        start = max(0, offset - count)
+        rows.extend(legacy[start:start + limit - len(rows)])
+    rows = [{**row, "id": str(row["_id"])} for row in rows]
+    for row in rows:
+        row.pop("_id", None)
+    return {"items": rows, "sources": ["free", "paid", "profile", "admin", "legacy"],
+            "events": ["profile_view", "contact_unlock"], "total": count + len(legacy), "page": page,
+            "total_pages": max(1, (count + len(legacy) + limit - 1) // limit)}

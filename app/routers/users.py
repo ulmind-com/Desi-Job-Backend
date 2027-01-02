@@ -297,6 +297,11 @@ async def unlock_candidate_contact(
             "reason": "candidate_quota_exceeded",
             "quota": quota,
         }
+    from app.services.profile_access_audit import access_source, record_access
+    source, payment_id = access_source(caller_id, candidate_id,
+        free_visible=bool(get_monetization_config().get("candidate_contact_free_visible")),
+        admin=caller_role in ("admin", "super_admin"))
+    await record_access(caller_id, candidate_id, "contact_unlock", source, payment_id)
     return {
         "allowed": True,
         "already_unlocked": already_unlocked,
@@ -744,6 +749,13 @@ async def get_user_public_profile(
         )
 
     contact_unlocked = is_owner or unlocked_by_employer
+    if viewer_id and not is_owner:
+        from app.services.profile_access_audit import access_source, record_access
+        source, payment_id = access_source(viewer_id, user_id,
+            free_visible=bool(mon_cfg.get("candidate_contact_free_visible", False)) and is_employer_viewer,
+            admin=is_admin, applicant=bool(is_employer_viewer and applied_to_viewer_job))
+        await record_access(viewer_id, user_id, "profile_view",
+                            source if contact_unlocked else "profile", payment_id if contact_unlocked else None)
     combined_skills = list(
         dict.fromkeys([*(user.get("skills") or []), *(res_data.get("skills") or [])])
     )
