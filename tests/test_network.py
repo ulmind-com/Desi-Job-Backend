@@ -8,7 +8,7 @@ from app.routers import network
 
 class NetworkTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.users = {i: {"id": i, "name": i.upper()} for i in ("a", "b", "c")}
+        self.users = {i: {"id": i, "name": i.upper(), "network_discovery_enabled": True} for i in ("a", "b", "c")}
         self.notifications = {}
         self.patches = [
             patch.object(store, "users", self.users),
@@ -87,3 +87,16 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException):
                 await network.dismiss_suggestion("b", network.DismissInput(dismissed=True), {"sub": "a"})
         self.assertNotIn("network_dismissed", self.users["a"])
+
+    async def test_discovery_requires_explicit_opt_in(self):
+        self.users["b"].pop("network_discovery_enabled")
+        self.users["c"]["role"] = "admin"
+        result = await network.discover(q="", offset=0, payload={"sub": "a"})
+        self.assertEqual(result["members"], [])
+        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
+        self.assertEqual(result["members"], [])
+        await network.update_discovery(network.DiscoveryInput(enabled=True), {"sub": "b"})
+        result = await network.discover(q="", offset=0, payload={"sub": "a"})
+        self.assertEqual([r["member"]["id"] for r in result["members"]], ["b"])
+        await network.update_discovery(network.DiscoveryInput(enabled=False), {"sub": "b"})
+        self.assertFalse(self.users["b"]["network_discovery_enabled"])

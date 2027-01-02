@@ -1050,7 +1050,7 @@ class InMemoryStore:
             "phone": "+1 (555) 019-2834",
             "hashed_password": get_password_hash(settings.SUPER_ADMIN_DEFAULT_PASSWORD),
             "role": "admin",
-            "avatar_url": "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150",
+            "avatar_url": "",
             "location": "Global Headquarters",
             "headline": "Lead System Architect & Super Admin",
             "about": "Platform Administrator overseeing Desi Jobs recruitment pipelines, moderation, and infrastructure.",

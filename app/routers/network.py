@@ -24,6 +24,10 @@ class DismissInput(BaseModel):
     dismissed: bool
 
 
+class DiscoveryInput(BaseModel):
+    enabled: bool
+
+
 class ResponseInput(BaseModel):
     action: Literal["accept", "decline"]
 
@@ -32,11 +36,17 @@ def active(uid):
     return uid in store.users and store.users[uid].get("is_active", True)
 
 
+def discoverable(uid):
+    return (active(uid) and uid != "user_admin_001"
+            and store.users[uid].get("role") not in ("admin", "super_admin")
+            and store.users[uid].get("network_discovery_enabled") is True)
+
+
 def member(uid):
     if not active(uid):
         raise HTTPException(404, "Member not found")
     u = store.users[uid]
-    return {"id": uid, "name": u.get("name") or "Member", "avatar_url": u.get("avatar_url") or "",
+    return {"id": uid, "name": u.get("name") or "Member", "role": u.get("role") or "", "avatar_url": u.get("avatar_url") or "",
             "headline": u.get("headline") or "", "location": u.get("location") or u.get("preferred_location") or "",
             "banner_url": u.get("banner_url") or "", "is_verified": bool(u.get("is_verified")),
             "company": u.get("current_company") or ""}
@@ -99,7 +109,7 @@ async def persist(snapshots, notifications):
         await store.save_to_mongo(scope="core", strict=True)
     except Exception:
         for uid, snapshot in snapshots.items():
-            for field in ("network_following", "network_requests", "network_dismissed"):
+            for field in ("network_following", "network_requests", "network_dismissed", "network_discovery_enabled"):
                 if field in snapshot:
                     store.users[uid][field] = snapshot[field]
                 else:
@@ -111,7 +121,7 @@ async def persist(snapshots, notifications):
 
 
 def snapshot(*ids):
-    return ({uid: {k: deepcopy(store.users[uid][k]) for k in ("network_following", "network_requests", "network_dismissed")
+    return ({uid: {k: deepcopy(store.users[uid][k]) for k in ("network_following", "network_requests", "network_dismissed", "network_discovery_enabled")
                    if k in store.users[uid]} for uid in ids}, dict(store.notifications))
 
 
@@ -138,9 +148,20 @@ async def my_network(summary: bool = False, payload: dict = Depends(get_current_
     graph = NetworkGraph()
     groups = network_groups(uid, graph)
     pages = {} if summary else {k: ordered_relations(uid, v, graph, 0, 30) for k, v in groups.items()}
-    return {"counts": {k: len(v) for k, v in groups.items()},
+    return {"discovery_enabled": bool(store.users[uid].get("network_discovery_enabled")),
+            "counts": {k: len(v) for k, v in groups.items()},
             "groups": {k: pages[k][0] if k in pages else [] for k in groups},
             "next_offsets": {k: pages[k][1] if k in pages else None for k in groups}}
+
+
+@router.put("/me/discovery")
+async def update_discovery(req: DiscoveryInput, payload: dict = Depends(get_current_user_payload)):
+    uid = viewer_id(payload)
+    async with _lock:
+        before = snapshot(uid)
+        store.users[uid]["network_discovery_enabled"] = req.enabled
+        await persist(*before)
+    return {"discovery_enabled": req.enabled}
 
 
 GroupName = Literal["connections", "following", "followers", "incoming", "outgoing"]
@@ -160,9 +181,9 @@ async def discover(q: str = Query("", max_length=100), offset: int = Query(0, ge
                    payload: dict = Depends(get_current_user_payload)):
     uid = viewer_id(payload)
     query = q.strip().casefold()
-    ids = [i for i in store.users if active(i) and i != uid and
-           (not query or query in " ".join(str(member(i)[k]) for k in ("name", "headline", "location")).casefold())]
     graph = NetworkGraph()
+    ids = [i for i in store.users if (discoverable(i) or i in graph.connections[uid]) and i != uid and
+           (not query or query in " ".join(str(member(i)[k]) for k in ("name", "headline", "location")).casefold())]
     items, next_offset = ordered_relations(uid, ids, graph, offset, 30)
     return {"members": items, "next_offset": next_offset}
 
@@ -178,6 +199,8 @@ def suggestions_for(uid, graph):
     excluded = {uid} | graph.connections[uid] | graph.incoming[uid] | graph.outgoing[uid] | set(viewer.get("network_dismissed") or [])
     ranked = []
     for target in graph.active_ids - excluded:
+        if not discoverable(target):
+            continue
         u = store.users[target]
         mutual = graph.connections[uid] & graph.connections[target]
         local = bool(city and city == city_key(u.get("location") or u.get("preferred_location")))
