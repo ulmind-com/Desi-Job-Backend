@@ -1,5 +1,6 @@
 """Member follows, connection invitations and network discovery."""
 import asyncio
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -19,6 +20,10 @@ class FollowInput(BaseModel):
     following: bool
 
 
+class DismissInput(BaseModel):
+    dismissed: bool
+
+
 class ResponseInput(BaseModel):
     action: Literal["accept", "decline"]
 
@@ -32,7 +37,9 @@ def member(uid):
         raise HTTPException(404, "Member not found")
     u = store.users[uid]
     return {"id": uid, "name": u.get("name") or "Member", "avatar_url": u.get("avatar_url") or "",
-            "headline": u.get("headline") or "", "location": u.get("location") or u.get("preferred_location") or ""}
+            "headline": u.get("headline") or "", "location": u.get("location") or u.get("preferred_location") or "",
+            "banner_url": u.get("banner_url") or "", "is_verified": bool(u.get("is_verified")),
+            "company": u.get("current_company") or ""}
 
 
 def viewer_id(payload):
@@ -92,7 +99,7 @@ async def persist(snapshots, notifications):
         await store.save_to_mongo(scope="core", strict=True)
     except Exception:
         for uid, snapshot in snapshots.items():
-            for field in ("network_following", "network_requests"):
+            for field in ("network_following", "network_requests", "network_dismissed"):
                 if field in snapshot:
                     store.users[uid][field] = snapshot[field]
                 else:
@@ -104,7 +111,7 @@ async def persist(snapshots, notifications):
 
 
 def snapshot(*ids):
-    return ({uid: {k: deepcopy(store.users[uid][k]) for k in ("network_following", "network_requests")
+    return ({uid: {k: deepcopy(store.users[uid][k]) for k in ("network_following", "network_requests", "network_dismissed")
                    if k in store.users[uid]} for uid in ids}, dict(store.notifications))
 
 
@@ -158,6 +165,82 @@ async def discover(q: str = Query("", max_length=100), offset: int = Query(0, ge
     graph = NetworkGraph()
     items, next_offset = ordered_relations(uid, ids, graph, offset, 30)
     return {"members": items, "next_offset": next_offset}
+
+
+def city_key(value):
+    return tuple(re.sub(r"\s+", " ", part.strip().casefold()) for part in str(value or "").split(",") if part.strip())
+
+
+def suggestions_for(uid, graph):
+    viewer = store.users[uid]
+    city = city_key(viewer.get("location") or viewer.get("preferred_location"))
+    skills = {str(s).strip().casefold() for s in viewer.get("skills") or [] if isinstance(s, str)}
+    excluded = {uid} | graph.connections[uid] | graph.incoming[uid] | graph.outgoing[uid] | set(viewer.get("network_dismissed") or [])
+    ranked = []
+    for target in graph.active_ids - excluded:
+        u = store.users[target]
+        mutual = graph.connections[uid] & graph.connections[target]
+        local = bool(city and city == city_key(u.get("location") or u.get("preferred_location")))
+        overlap = skills & {str(s).strip().casefold() for s in u.get("skills") or [] if isinstance(s, str)}
+        same_role = bool(viewer.get("role") and viewer.get("role") == u.get("role"))
+        score = (len(mutual), len(overlap), int(local), int(same_role), bool(u.get("headline")))
+        ranked.append((score, target, local, mutual, bool(overlap)))
+    ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    return ranked, str(viewer.get("location") or viewer.get("preferred_location") or "").split(",")[0].strip()
+
+
+@router.get("/suggestions")
+async def suggestions(kind: Literal["recommended", "local"] = "recommended",
+                      offset: int = Query(0, ge=0), limit: int = Query(8, ge=1, le=50),
+                      payload: dict = Depends(get_current_user_payload)):
+    uid = viewer_id(payload)
+    graph = NetworkGraph()
+    ranked, city = suggestions_for(uid, graph)
+    # Reserve local members for their own section when there are enough to show.
+    local_rows = [row for row in ranked if row[2]]
+    other_rows = [row for row in ranked if not row[2]]
+    if len(local_rows) > 1 and other_rows:
+        featured_rows = [row for row in ranked if not row[2] or row in local_rows[:max(1, len(local_rows) - 8)]][:8]
+        featured_ids = {row[1] for row in featured_rows}
+        ranked = featured_rows + [row for row in ranked if row[1] not in featured_ids]
+    featured = {row[1] for row in ranked[:8]}
+    if kind == "local":
+        ranked = [row for row in ranked if row[2] and row[1] not in featured]
+    page = ranked[offset:offset + limit]
+    items = []
+    for _, target, local, mutual, shared_skills in page:
+        first = min(mutual, key=lambda i: member(i)["name"].casefold()) if mutual else None
+        items.append({**relation(uid, target, graph), "suggestion": {
+            "mutual_count": len(mutual), "mutual_member": member(first) if first else None,
+            "same_city": local, "shared_skills": shared_skills}})
+    end = offset + limit
+    return {"members": items, "city": city, "next_offset": end if end < len(ranked) else None}
+
+
+@router.put("/{target}/dismiss")
+async def dismiss_suggestion(target: str, req: DismissInput, payload: dict = Depends(get_current_user_payload)):
+    uid = viewer_id(payload)
+    async with _lock:
+        check_target(uid, target)
+        dismissed = set(store.users[uid].get("network_dismissed") or [])
+        before = snapshot(uid)
+        if req.dismissed:
+            dismissed.add(target)
+        else:
+            dismissed.discard(target)
+        store.users[uid]["network_dismissed"] = sorted(dismissed)
+        await persist(*before)
+        return {"dismissed": req.dismissed}
+
+
+@router.get("/activity")
+async def network_activity(payload: dict = Depends(get_current_user_payload)):
+    uid = viewer_id(payload)
+    items = [n for n in store.notifications.values() if n.get("user_id") == uid and n.get("type") == "network"
+             and active(n.get("actor_id"))]
+    items.sort(key=lambda n: str(n.get("created_at") or ""), reverse=True)
+    return {"items": [{"id": n["id"], "title": n.get("title"), "message": n.get("message"),
+                       "created_at": n.get("created_at"), "member": member(n["actor_id"])} for n in items[:30]]}
 
 
 @router.get("/{target}")

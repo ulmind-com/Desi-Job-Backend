@@ -38,6 +38,16 @@
         ]
       },
       {
+        "label": "Network",
+        "href": "/network",
+        "icon": "users",
+        "action": "route",
+        "badge_source": "",
+        "roles": [
+          "all"
+        ]
+      },
+      {
         "label": "Jobs",
         "href": "/jobs",
         "icon": "briefcase",

@@ -63,3 +63,27 @@ class NetworkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(err.exception.status_code, 503)
         self.assertNotIn("network_following", self.users["a"])
         self.assertFalse(self.notifications)
+
+    async def test_suggestions_mutuals_and_dismissal(self):
+        self.users["a"]["location"] = "Chicago, IL"
+        self.users["b"]["location"] = "Chicago, IL"
+        self.users["c"]["location"] = "Boston, MA"
+        await network.request_connection("b", {"sub": "a"})
+        await network.respond("a", network.ResponseInput(action="accept"), {"sub": "b"})
+        await network.request_connection("c", {"sub": "b"})
+        await network.respond("b", network.ResponseInput(action="accept"), {"sub": "c"})
+        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
+        self.assertEqual(result["members"][0]["member"]["id"], "c")
+        self.assertEqual(result["members"][0]["suggestion"]["mutual_count"], 1)
+        await network.dismiss_suggestion("c", network.DismissInput(dismissed=True), {"sub": "a"})
+        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
+        self.assertFalse(result["members"])
+        await network.dismiss_suggestion("c", network.DismissInput(dismissed=False), {"sub": "a"})
+        result = await network.suggestions(kind="recommended", offset=0, limit=8, payload={"sub": "a"})
+        self.assertEqual(len(result["members"]), 1)
+
+    async def test_dismiss_rollback(self):
+        with patch.object(store, "save_to_mongo", new_callable=AsyncMock, side_effect=RuntimeError):
+            with self.assertRaises(HTTPException):
+                await network.dismiss_suggestion("b", network.DismissInput(dismissed=True), {"sub": "a"})
+        self.assertNotIn("network_dismissed", self.users["a"])
