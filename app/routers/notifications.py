@@ -2,12 +2,13 @@ import re
 import uuid
 from html import escape
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, Query, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
 from app.schemas.notification import NotificationOut, NotificationMarkRead
 from app.core.pagination import paginate_items
+from app.core.media import slim_media_ref
 from app.core.security import require_auth
 from app.services.digest_service import verify_unsubscribe_token
 from app.services.seed_service import store
@@ -136,26 +137,54 @@ async def submit_contact_message(
     store.save_state()
     return {"message": "Thanks! Your message has been sent to the Desi Jobs Admin team.", "request": record}
 
+def notification_category(notification: dict) -> str:
+    explicit = notification.get("category")
+    if explicit in ("jobs", "posts", "mentions"):
+        return explicit
+    kind = str(notification.get("type") or "").lower()
+    if kind in ("mention", "mentions", "post_mention", "comment_mention"):
+        return "mentions"
+    if kind in ("post", "comment", "reaction", "post_reply", "post_reaction"):
+        return "posts"
+    if kind in ("application", "status_update", "job_alert", "job_match") or kind.startswith("job_"):
+        return "jobs"
+    return "other"
+
+
 @router.get("")
 async def get_my_notifications(
     page: int = Query(1, ge=1),
     limit: int = Query(20, ge=1, le=50),
+    category: Literal["all", "jobs", "posts", "mentions"] = "all",
     user: dict = Depends(require_auth),
 ):
     user_id = user.get("sub")
     notifs = [n for n in store.notifications.values() if n["user_id"] == user_id]
+    if category != "all":
+        notifs = [n for n in notifs if notification_category(n) == category]
     notifs.sort(key=lambda x: x["created_at"], reverse=True)
     paged, meta = paginate_items(notifs, page, limit)
     names = set()
+    identities = {}
     for account in store.users.values():
         for key in ("name", "full_name", "company", "company_name"):
             value = account.get(key)
             if isinstance(value, str) and len(value.strip()) >= 3:
                 names.add(value.strip())
+        name = str(account.get("name") or "").strip()
+        if name:
+            identities.setdefault(name.casefold(), []).append({
+                "name": name, "image": slim_media_ref(account.get("avatar_url")), "kind": "person",
+            })
     for job in store.jobs.values():
         value = job.get("company")
         if isinstance(value, str) and len(value.strip()) >= 3:
             names.add(value.strip())
+            logo = slim_media_ref(job.get("company_logo"))
+            if logo:
+                entries = identities.setdefault(value.strip().casefold(), [])
+                if not any(e["kind"] == "company" for e in entries):
+                    entries.append({"name": value.strip(), "image": logo, "kind": "company"})
 
     items = []
     for notification in paged:
@@ -166,7 +195,19 @@ async def get_my_notifications(
             if name.casefold() in folded
             and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.IGNORECASE)
         ]
-        items.append({**notification, "emphasis_names": sorted(matches, key=len, reverse=True)})
+        actor = None
+        account = store.users.get(notification.get("actor_id"))
+        if account:
+            actor = {"name": account.get("name"), "image": slim_media_ref(account.get("avatar_url")), "kind": "person"}
+        else:
+            candidates = [
+                (text.casefold().find(name.casefold()), identities.get(name.casefold(), []))
+                for name in matches
+            ]
+            candidates.sort(key=lambda entry: entry[0])
+            actor = next((entries[0] for _, entries in candidates if len(entries) == 1), None)
+        items.append({**notification, "category": notification_category(notification),
+                      "actor": actor, "emphasis_names": sorted(matches, key=len, reverse=True)})
     return {"items": items, **meta}
 
 @router.get("/unread-count")

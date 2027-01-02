@@ -151,6 +151,7 @@ async def submit_application(req: ApplicationCreate, user: dict = Depends(requir
         store.notifications[f"notif_{uuid.uuid4().hex[:8]}"] = {
             "id": f"notif_{uuid.uuid4().hex[:8]}",
             "user_id": employer_id,
+            "actor_id": user_id,
             "title": f"New Application: {job['title']}",
             "message": f"{req.full_name} has just applied for '{job['title']}'.",
             "type": "application",

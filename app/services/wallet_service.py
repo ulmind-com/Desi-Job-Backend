@@ -341,6 +341,7 @@ def transfer_wallet_funds(
     store.notifications[notif_id] = {
         "id": notif_id,
         "user_id": recipient_id,
+        "actor_id": sender_id,
         "title": f"You received ${amount_clean:.2f}!",
         "message": f"{sender_user.get('name') or 'A member'} sent you ${amount_clean:.2f} via HireADesi Wallet." + (f" Note: {clean_note}" if clean_note else ""),
         "link": "/wallet",
