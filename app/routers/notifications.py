@@ -1,16 +1,20 @@
 import re
 import uuid
+from html import escape
 from datetime import datetime, timezone
 from typing import Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
 from app.schemas.notification import NotificationOut, NotificationMarkRead
 from app.core.pagination import paginate_items
-from app.core.security import require_auth, get_optional_user_payload
+from app.core.security import require_auth
 from app.services.digest_service import verify_unsubscribe_token
 from app.services.seed_service import store
 from app.services.email_service import trigger_email_background, _simple_html
+from app.services.contact_verification import (
+    normalize_indian_mobile, send_contact_code, verify_contact_code, consume_contact_verification,
+)
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
 contact_router = APIRouter(tags=["Contact"])
@@ -19,34 +23,69 @@ contact_router = APIRouter(tags=["Contact"])
 class ContactSubmissionRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
-    phone: Optional[str] = None
-    subject: Optional[str] = None
-    message: str = Field(..., min_length=3, max_length=3000)
-    job_id: Optional[str] = None
+    phone: str = Field(..., max_length=30)
+    subject: str = Field(..., min_length=3, max_length=160)
+    message: str = Field(..., min_length=10, max_length=3000)
+    verification_token: str = Field(..., min_length=20, max_length=128)
+    job_id: Optional[str] = Field(None, max_length=120)
+
+
+class ContactEmailRequest(BaseModel):
+    email: EmailStr
+
+
+class ContactCodeRequest(ContactEmailRequest):
+    code: str = Field(..., pattern=r"^\d{6}$")
+
+
+@contact_router.post("/contact/email-code")
+async def request_contact_code(req: ContactEmailRequest, user: dict = Depends(require_auth)):
+    await send_contact_code(user["sub"], str(req.email).lower())
+    return {"message": "Verification code sent.", "expires_in": 600, "resend_after": 60}
+
+
+@contact_router.post("/contact/verify-email")
+async def verify_contact_email(req: ContactCodeRequest, user: dict = Depends(require_auth)):
+    token = verify_contact_code(user["sub"], str(req.email).lower(), req.code)
+    return {"verification_token": token}
 
 
 @contact_router.post("/contact")
 async def submit_contact_message(
     req: ContactSubmissionRequest,
-    user: Optional[dict] = Depends(get_optional_user_payload),
+    user: dict = Depends(require_auth),
 ):
     """Save contact inquiry or job report / update request into Admin Panel inbox and alert admins."""
+    name = " ".join(req.name.split())
+    subject = req.subject.strip()
+    message = req.message.strip()
+    if len(name) < 2 or not any(c.isalpha() for c in name):
+        raise HTTPException(422, "Enter your full name.")
+    if len(subject) < 3 or "\r" in subject or "\n" in subject or len(message) < 10:
+        raise HTTPException(422, "Enter a subject and a message of at least 10 characters.")
+    try:
+        phone = normalize_indian_mobile(req.phone)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    email = str(req.email).lower()
+    consume_contact_verification(user["sub"], email, req.verification_token)
     now = datetime.now(timezone.utc)
     job = store.jobs.get(req.job_id) if req.job_id else None
     is_owner = bool(job and user and job.get("employer_id") == user.get("sub"))
     record = {
         "id": f"req_{uuid.uuid4().hex[:10]}",
         "job_id": req.job_id or "",
-        "job_title": job.get("title", "") if job else (req.subject or "General Contact Inquiry"),
+        "job_title": job.get("title", "") if job else subject,
         "company": job.get("company", "") if job else "",
         "requester_id": user.get("sub") if user else None,
-        "requester_name": req.name.strip(),
-        "requester_email": str(req.email).lower(),
-        "requester_phone": (req.phone or "").strip(),
+        "requester_name": name,
+        "requester_email": email,
+        "requester_email_verified": True,
+        "requester_phone": phone,
         "is_employer_owner": is_owner,
         "request_type": "update_request" if is_owner else ("report" if req.job_id else "contact"),
-        "subject": (req.subject or "").strip(),
-        "message": req.message.strip(),
+        "subject": subject,
+        "message": message,
         "status": "pending",
         "admin_note": None,
         "created_at": now,
@@ -61,13 +100,13 @@ async def submit_contact_message(
     if admin_emails:
         trigger_email_background(
             to=list(dict.fromkeys(admin_emails)),
-            subject=f"Desi Jobs Contact / Request: {record['job_title']}",
+            subject=f"Desi Jobs Contact / Request: {' '.join(record['job_title'].split())}",
             html=_simple_html(
-                f"<p><strong>From:</strong> {record['requester_name']} ({record['requester_email']})</p>"
-                f"<p><strong>Phone:</strong> {record['requester_phone'] or 'N/A'}</p>"
-                f"<p><strong>Related Job ID:</strong> {record['job_id'] or 'N/A'}</p>"
-                f"<p><strong>Subject:</strong> {record['subject'] or 'N/A'}</p>"
-                f"<p><strong>Message:</strong><br/>{record['message']}</p>"
+                f"<p><strong>From:</strong> {escape(name)} ({escape(email)})</p>"
+                f"<p><strong>Phone:</strong> {escape(phone)}</p>"
+                f"<p><strong>Related Job ID:</strong> {escape(record['job_id'] or 'N/A')}</p>"
+                f"<p><strong>Subject:</strong> {escape(subject)}</p>"
+                f"<p><strong>Message:</strong><br/>{escape(message)}</p>"
             ),
             reply_to=record["requester_email"],
         )
