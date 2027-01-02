@@ -545,7 +545,7 @@ async def get_user_dashboard(payload: dict = Depends(get_current_user_payload)):
     
     return {
         "applied_jobs_count": apps_count,
-        "saved_jobs_count": 0,
+        "saved_jobs_count": len((store.users.get(user_id) or {}).get("saved_job_ids") or []),
         "posted_jobs_count": posted_count,
         "resumes_count": res_count
     }

@@ -606,6 +606,41 @@ async def get_post_job_status(user: dict = Depends(require_auth)):
     return {**cd, "policy": policy}
 
 
+@router.get("/saved")
+async def get_saved_jobs(response: Response, user: dict = Depends(require_auth)):
+    response.headers["Cache-Control"] = "private, no-store"
+    account = store.users.get(user.get("sub"))
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    return {"job_ids": list(account.get("saved_job_ids") or [])}
+
+
+@router.put("/saved/{job_id}")
+async def save_job(job_id: str, user: dict = Depends(require_auth)):
+    account = store.users.get(user.get("sub"))
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    if job_id not in store.jobs:
+        raise HTTPException(status_code=404, detail="Job position not found")
+    ids = list(account.get("saved_job_ids") or [])
+    if job_id not in ids:
+        account["saved_job_ids"] = [job_id, *ids]
+        store.save_state(immediate=True)
+    return {"saved": True}
+
+
+@router.delete("/saved/{job_id}")
+async def remove_saved_job(job_id: str, user: dict = Depends(require_auth)):
+    account = store.users.get(user.get("sub"))
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    ids = list(account.get("saved_job_ids") or [])
+    if job_id in ids:
+        account["saved_job_ids"] = [item for item in ids if item != job_id]
+        store.save_state(immediate=True)
+    return {"saved": False}
+
+
 @router.get("/{job_id}", response_model=JobOut)
 async def get_job_details(job_id: str, request: Request, response: Response):
     job = store.jobs.get(job_id)
