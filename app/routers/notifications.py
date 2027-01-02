@@ -13,7 +13,7 @@ from app.services.digest_service import verify_unsubscribe_token
 from app.services.seed_service import store
 from app.services.email_service import trigger_email_background, _simple_html
 from app.services.contact_verification import (
-    normalize_indian_mobile, send_contact_code, verify_contact_code, consume_contact_verification,
+    normalize_contact_phone, send_contact_code, verify_contact_code, consume_contact_verification,
 )
 
 router = APIRouter(prefix="/notifications", tags=["Notifications"])
@@ -32,6 +32,28 @@ class ContactSubmissionRequest(BaseModel):
 
 class ContactEmailRequest(BaseModel):
     email: EmailStr
+
+
+class ContactPhoneRequest(BaseModel):
+    phone: str = Field(..., max_length=30)
+
+
+async def _contact_phone(value: str) -> str:
+    from app.routers.content import get_cms_section
+
+    content = await get_cms_section("contact")
+    regions = content.get("phone_regions")
+    if not isinstance(regions, list):
+        raise ValueError("Phone validation is temporarily unavailable.")
+    return normalize_contact_phone(value, regions)
+
+
+@contact_router.post("/contact/validate-phone")
+async def validate_contact_phone(req: ContactPhoneRequest, user: dict = Depends(require_auth)):
+    try:
+        return {"valid": True, "phone": await _contact_phone(req.phone)}
+    except ValueError as exc:
+        return {"valid": False, "message": str(exc)}
 
 
 class ContactCodeRequest(ContactEmailRequest):
@@ -64,7 +86,7 @@ async def submit_contact_message(
     if len(subject) < 3 or "\r" in subject or "\n" in subject or len(message) < 10:
         raise HTTPException(422, "Enter a subject and a message of at least 10 characters.")
     try:
-        phone = normalize_indian_mobile(req.phone)
+        phone = await _contact_phone(req.phone)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     email = str(req.email).lower()

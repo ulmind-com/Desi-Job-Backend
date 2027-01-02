@@ -176,6 +176,10 @@ def _merged(section: str) -> Any:
             data = override
     else:
         data = default_val
+    if section == "contact" and isinstance(data, dict):
+        # Existing CMS overrides may still contain the old India-only label.
+        if data.get("phone_label") == "Indian mobile number":
+            data["phone_label"] = default_val["phone_label"]
     if section == "profile_page" and isinstance(data, dict):
         from urllib.parse import urlsplit
 

@@ -6,6 +6,7 @@ import secrets
 import time
 from collections import deque
 
+import phonenumbers
 from fastapi import HTTPException
 from app.core.config import settings
 from app.services.email_service import _simple_html, send_email
@@ -22,17 +23,27 @@ def _digest(value: str) -> str:
     return hmac.new(settings.SECRET_KEY.encode(), value.encode(), hashlib.sha256).hexdigest()
 
 
-def normalize_indian_mobile(value: str) -> str:
-    if not re.fullmatch(r"\+?[0-9\s().-]{10,29}", value.strip()):
-        raise ValueError("Enter a valid Indian mobile number.")
-    digits = re.sub(r"[^0-9]", "", value)
-    if value.strip().startswith("+") and not digits.startswith("91"):
-        raise ValueError("Use the Indian country code +91.")
-    if len(digits) == 12 and digits.startswith("91"):
-        digits = digits[2:]
-    if not re.fullmatch(r"[6-9][0-9]{9}", digits) or len(set(digits)) == 1:
-        raise ValueError("Enter a valid 10-digit Indian mobile number.")
-    return "+91" + digits
+def normalize_contact_phone(value: str, regions: list[str]) -> str:
+    """Validate against current numbering metadata and return E.164."""
+    value = value.strip()
+    allowed = {region.upper() for region in regions
+               if isinstance(region, str) and region.upper() in phonenumbers.SUPPORTED_REGIONS}
+    if not re.fullmatch(r"\+?[0-9\s().-]{7,29}", value) or not allowed:
+        raise ValueError("Enter a valid phone number.")
+    matches = set()
+    for region in allowed:
+        try:
+            number = phonenumbers.parse(value, region)
+        except phonenumbers.NumberParseException:
+            continue
+        if (not number.extension and phonenumbers.is_valid_number(number)
+                and phonenumbers.number_type(number) in (
+                    phonenumbers.PhoneNumberType.MOBILE, phonenumbers.PhoneNumberType.FIXED_LINE_OR_MOBILE)
+                and any(phonenumbers.is_valid_number_for_region(number, r) for r in allowed)):
+            matches.add(phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164))
+    if len(matches) != 1:
+        raise ValueError("Enter a valid phone number with its country code if needed.")
+    return matches.pop()
 
 
 def _prune(now: float) -> None:
