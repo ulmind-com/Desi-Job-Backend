@@ -1,7 +1,7 @@
 import re
 from datetime import datetime, timezone
 from typing import Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from fastapi import APIRouter, HTTPException, Depends, Query, status
 from pydantic import BaseModel
 from app.schemas.user import UserUpdateRequest, UserDashboardStats
@@ -21,6 +21,7 @@ from app.services.quota_service import (
     unlock_candidate_for_employer,
 )
 from app.services.seed_service import store
+from app.services.profile_sections import CATALOG, profile_sections, validate_entries
 
 router = APIRouter(prefix="/users", tags=["Users"])
 
@@ -85,7 +86,7 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if "phone" in update_data:
         try:
-            update_data["phone"] = validate_phone(update_data["phone"])
+            update_data["phone"] = validate_phone(update_data["phone"]) if str(update_data["phone"] or "").strip() else None
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if "location" in update_data and update_data["location"] is not None:
@@ -113,15 +114,72 @@ async def update_my_profile(req: UserUpdateRequest, payload: dict = Depends(get_
                     cleaned.append(val)
             update_data[list_field] = cleaned[:25]
 
+    if "social_links" in update_data:
+        links = update_data["social_links"] or {}
+        if len(links) > 12:
+            raise HTTPException(status_code=400, detail="Too many profile links")
+        cleaned_links = {}
+        for label, url in links.items():
+            label, url = str(label).strip(), str(url).strip()
+            parsed = urlparse(url)
+            if not label or len(label) > 80 or len(url) > 500 or parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise HTTPException(status_code=400, detail="Enter a label and a valid HTTP or HTTPS URL for each link")
+            cleaned_links[label] = url
+        update_data["social_links"] = cleaned_links
+
+    previous = user.copy()
     for k, v in update_data.items():
-        if v is not None or k in ("preferred_location", "banner_url", "avatar_url", "pronouns", "current_company", "education_label"):
+        if v is not None or k in ("phone", "preferred_location", "banner_url", "avatar_url", "pronouns", "current_company", "education_label"):
             user[k] = v
     user["updated_at"] = datetime.now(timezone.utc)
+    try:
+        await store.save_to_mongo(scope="core", strict=True)
+    except Exception:
+        user.clear()
+        user.update(previous)
+        raise HTTPException(status_code=503, detail="Could not save profile changes. Please try again.")
     store.save_state()
 
     safe = user.copy()
     safe.pop("hashed_password", None)
     return safe
+
+
+class ProfileSectionEntry(BaseModel):
+    id: Optional[str] = None
+    fields: dict[str, str]
+
+
+class ProfileSectionUpdate(BaseModel):
+    entries: list[ProfileSectionEntry]
+
+
+@router.put("/me/profile-sections/{section_key}")
+async def update_profile_section(section_key: str, req: ProfileSectionUpdate,
+                                 payload: dict = Depends(get_current_user_payload)):
+    user_id = str(payload.get("sub") or "")
+    user = store.users.get(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    resumes = [r for r in store.resumes.values() if r.get("user_id") == user_id]
+    current = profile_sections(user, resumes)
+    try:
+        entries = validate_entries(section_key, [e.model_dump() for e in req.entries], current.get(section_key, []))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    previous = user.get("editable_sections")
+    user["editable_sections"] = {**(previous or {}), section_key: entries}
+    user["updated_at"] = datetime.now(timezone.utc)
+    try:
+        await store.save_to_mongo(scope="core", strict=True)
+    except Exception:
+        if previous is None:
+            user.pop("editable_sections", None)
+        else:
+            user["editable_sections"] = previous
+        raise HTTPException(status_code=503, detail="Could not save profile changes. Please try again.")
+    store.save_state()
+    return {"section": section_key, "entries": entries}
 
 
 @router.get("/candidates")
@@ -586,7 +644,11 @@ def _build_dynamic_profile_cards(target_user: dict, is_owner: bool) -> dict:
         "analytics": analytics_items if is_owner else [],
         "featured_items": [item for item in featured_items if is_owner or item["kind"] == "job"][:6],
         "suggested_categories": suggested_cats[:3],
-        "profile_sections": _profile_sections(user_resumes) if is_owner else {},
+        "profile_sections": {
+            **_profile_sections(user_resumes),
+            "editable_sections": profile_sections(target_user, user_resumes, owner=is_owner),
+            "section_catalog": CATALOG,
+        },
     }
 
 
@@ -756,9 +818,7 @@ async def get_user_public_profile(
             admin=is_admin, applicant=bool(is_employer_viewer and applied_to_viewer_job))
         await record_access(viewer_id, user_id, "profile_view",
                             source if contact_unlocked else "profile", payment_id if contact_unlocked else None)
-    combined_skills = list(
-        dict.fromkeys([*(user.get("skills") or []), *(res_data.get("skills") or [])])
-    )
+    combined_skills = user.get("skills", res_data.get("skills") or [])
     apps_count = sum(1 for a in store.applications.values() if a.get("user_id") == user_id)
 
     return {
@@ -769,7 +829,7 @@ async def get_user_public_profile(
         "headline": user.get("headline"),
         "location": user.get("location"),
         "preferred_location": user.get("preferred_location"),
-        "about": user.get("about") or res_data.get("professional_summary"),
+        "about": user.get("about", res_data.get("professional_summary")),
         "skills": combined_skills,
         "avatar_url": user.get("avatar_url"),
         "banner_url": user.get("banner_url"),
@@ -778,7 +838,7 @@ async def get_user_public_profile(
         "work_preferences": user.get("work_preferences") or [],
         "current_company": user.get("current_company"),
         "education_label": user.get("education_label"),
-        "languages": user.get("languages") or ["English"],
+        "languages": user.get("languages", ["English"]),
         "is_verified": bool(user.get("is_verified", False)),
         "posted_jobs_count": posted_count,
         "resumes_count": len(user_resumes),
@@ -786,6 +846,9 @@ async def get_user_public_profile(
         # Full job-seeker resume details visible to hiring managers & owner
         "resume_summary": res_data.get("professional_summary") or "",
         **_profile_sections(user_resumes),
+        "editable_sections": profile_sections(user, user_resumes, owner=is_owner),
+        "section_catalog": CATALOG,
+        "social_links": user.get("social_links") or {},
         "has_resume": bool(latest_resume),
         # Gated contact fields (respects backend candidate contact visibility & unlock quota)
         "phone": (user.get("phone") or res_data.get("phone") or "") if contact_unlocked else "",
