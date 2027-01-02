@@ -1,6 +1,7 @@
 """Format public listing copy without modifying the employer's source text."""
 import re
 from typing import Any
+from app.services.job_casing import normalize_job_copy
 
 # Keep punctuation, currency, technical terms and non-Latin scripts intact.
 _DECORATION = re.compile(
@@ -29,8 +30,9 @@ def _key(text: str) -> str:
 
 
 def format_job_text(job: dict, settings: dict) -> dict[str, Any]:
+    job = normalize_job_copy(job)
     if not settings.get("normalize_job_text"):
-        return {}
+        return {key: job[key] for key in ("title", "description", "responsibilities", "requirements", "benefits") if key in job}
 
     title = _line(job.get("title") or "") or job.get("title", "")
     company = _line(job.get("company") or "") or job.get("company", "")
@@ -44,10 +46,6 @@ def format_job_text(job: dict, settings: dict) -> dict[str, Any]:
             continue
         if not lines and settings.get("remove_repeated_job_title") and _key(line) == _key(title):
             continue
-        # Sentence case only for shouty prose, preserving short acronyms and codes.
-        if line.isupper() and len(line.split()) >= 3 and not re.search(r"[0-9@./]", line):
-            line = re.sub(r"^[A-Z]{3,}\b|\b[A-Z]{4,}\b", lambda match: match.group().lower(), line)
-            line = line[:1].upper() + line[1:]
         if paragraph_break:
             lines.append("")
             paragraph_break = False

@@ -1,3 +1,4 @@
+from app.services.job_casing import normalize_job_copy
 import hashlib
 import re
 import uuid
@@ -829,6 +830,7 @@ async def create_job(req: JobCreate, user: dict = Depends(require_auth)):
         "updated_at": now
     })
     
+    new_job = normalize_job_copy(new_job)
     store.jobs[job_id] = new_job
     store.save_state(bump_catalog=True)
     from app.core.cache_gateway import gateway_cache
@@ -850,7 +852,7 @@ async def update_job(job_id: str, req: JobUpdate, user: dict = Depends(require_a
     if job.get("employer_id") != user_id and not is_admin:
         raise HTTPException(status_code=403, detail="You do not have permission to modify this job")
 
-    update_fields = req.model_dump(exclude_unset=True, exclude_none=True)
+    update_fields = normalize_job_copy(req.model_dump(exclude_unset=True, exclude_none=True))
     if "business_address" in req.model_fields_set and req.business_address is None:
         update_fields["business_address"] = None
     from app.services.nearby_business_service import business_location_update

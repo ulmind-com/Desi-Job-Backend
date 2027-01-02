@@ -1,3 +1,4 @@
+from app.services.job_casing import normalize_job_copy
 import csv
 import io
 import uuid
@@ -1138,6 +1139,7 @@ async def admin_create_job(req: JobCreate, admin: dict = Depends(require_admin))
         "updated_at": now,
     })
 
+    new_job = normalize_job_copy(new_job)
     store.jobs[job_id] = new_job
     store.audit_logs.append({
         "id": f"log_{uuid.uuid4().hex[:8]}",
@@ -1164,7 +1166,7 @@ async def admin_update_job(
         raise HTTPException(status_code=404, detail="Job not found")
 
     import re as _re
-    update_fields = req.model_dump(exclude_unset=True, exclude_none=True)
+    update_fields = normalize_job_copy(req.model_dump(exclude_unset=True, exclude_none=True))
     if "business_address" in req.model_fields_set and req.business_address is None:
         update_fields["business_address"] = None
     from app.services.nearby_business_service import business_location_update
